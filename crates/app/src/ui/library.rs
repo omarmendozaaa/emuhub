@@ -269,6 +269,8 @@ fn act(app: &mut App) {
                 app.sound(Sound::Ok);
             }
             (Act::Friends, Some(g)) => app.invite(&g),
+            // With no game to invite to, there is a friend's to join.
+            (Act::Friends, None) => app.ask_code(),
             (Act::Options, Some(g)) => {
                 app.sound(Sound::Ok);
                 app.panel = Panel::Game(g);
@@ -625,8 +627,7 @@ fn top_bar(app: &mut App, ui: &mut Ui, r: Rect, margin: f32) {
         ui.painter().rect_filled(b, 8.0, p.text.gamma_multiply(if resp.hovered() { 0.2 } else { 0.1 }));
         ui.painter().galley(b.min + vec2(14.0, 19.0 - g.size().y / 2.0), g, p.text);
         if resp.clicked() {
-            app.panel = Panel::Join { code: String::new(), invited: false };
-            focus_first(&app.ctx);
+            app.ask_code();
         }
         right = b.left() - 20.0;
     }
@@ -744,7 +745,7 @@ fn bottom_bar(app: &mut App, ui: &mut Ui, r: Rect, margin: f32) {
         }
         Some(_) => vec![(Act::Ok, "Jugar"), (Act::Back, "Dejar de buscar")],
         None if app.shelf.searching => vec![(Act::Back, "Dejar de buscar")],
-        None => vec![(Act::Settings, "Ajustes")],
+        None => vec![(Act::Settings, "Ajustes"), (Act::Friends, "Unirse a una sala")],
     };
     let used = hints(app, ui, at, &list);
     let right = r.right() - margin;
@@ -804,7 +805,7 @@ fn empty(app: &mut App, ui: &mut Ui, r: Rect) {
     paragraph(ui, text, 17.0, theme::mix(p.muted, p.text, 0.4));
     ui.add_space(16.0);
     if let Some((text, section)) = step
-        && button_with(ui, text, Look::Primary, Some((app.glyphs, Act::Ok))).clicked()
+        && not_first(ui, |ui| button_with(ui, text, Look::Primary, Some((app.glyphs, Act::Ok)))).clicked()
     {
         app.open_settings(section);
     }

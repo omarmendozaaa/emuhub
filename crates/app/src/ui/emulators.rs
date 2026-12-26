@@ -105,7 +105,7 @@ fn list(app: &mut App, ui: &mut Ui) -> Option<Page> {
     let more = app.system.find_all().iter().filter(|f| !known.contains(&f.profile.as_str())).count();
     if more > 0 {
         ui.add_space(6.0);
-        status(ui, Mark::Idle, format!("Hay {} en este equipo que puedes añadir.", human::count(more, "emulador más", "emuladores más")));
+        status(ui, Mark::Idle, format!("Hay {} en este equipo que puedes añadir.", if known.is_empty() { human::count(more, "emulador", "emuladores") } else { human::count(more, "emulador más", "emuladores más") }));
     }
     next
 }

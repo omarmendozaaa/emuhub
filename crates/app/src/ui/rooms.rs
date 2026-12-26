@@ -71,10 +71,7 @@ fn game(app: &mut App, id: String) {
             });
             ui.add_space(8.0);
         }
-        on(ui, "Unirse a la sala de un amigo…", false, |a, _| {
-            a.panel = Panel::Join { code: String::new(), invited: false };
-            focus_first(&a.ctx);
-        });
+        on(ui, "Unirse a la sala de un amigo…", false, |a, _| a.ask_code());
         on(ui, "Quitar de la biblioteca", true, |a, id| {
             let title = a.store.game(id).map_or(String::new(), |g| g.title.clone());
             let r = a.store.remove_game(id);
@@ -304,6 +301,14 @@ fn pads(app: &App, ui: &mut Ui) {
     match app.input.pads() {
         0 => status(ui, Mark::Warn, "No hay ningún mando conectado"),
         n => status(ui, Mark::Ok, human::count(n, "mando conectado", "mandos conectados")),
+    }
+}
+
+impl App {
+    /// Asks for the invitation to a friend's room.
+    pub fn ask_code(&mut self) {
+        self.panel = Panel::Join { code: String::new(), invited: false };
+        focus_first(&self.ctx);
     }
 }
 
