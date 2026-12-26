@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Sala de EmuHub</title>
+<meta property="og:title" content="Te invitan a jugar en EmuHub">
+<meta property="og:description" content="Abre el enlace para entrar en la sala. No necesitas el juego.">
+<style>
+  :root { color-scheme: dark; --bg: #131416; --card: #1c1e21; --line: #3a3e43; --text: #f3f1ec; --muted: #a5a7a9; --accent: #ffb52e; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  main { width: min(460px, 100%); background: var(--card); border-radius: 14px; padding: 28px; }
+  .label { color: var(--accent); font-size: 14px; font-weight: 600; }
+  h1 { margin: 6px 0 12px; font-size: 24px; }
+  p { color: var(--muted); margin: 0 0 16px; }
+  .btn { display: block; width: 100%; padding: 12px 16px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-weight: 600; text-align: center; text-decoration: none; cursor: pointer; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #1d1503; }
+  .btn + .btn { margin-top: 10px; }
+  ol { color: var(--muted); padding-left: 20px; margin: 20px 0 0; }
+  li { margin-bottom: 6px; }
+  li a { color: var(--accent); }
+  b { color: var(--text); }
+</style>
+</head>
+<body>
+<main>
+  <div class="label">Jugar con amigos</div>
+  <h1>Te invitan a una sala de EmuHub</h1>
+  <p>Si tienes EmuHub, se abrirá solo con la sala lista. No necesitas el juego: lo ves y lo juegas desde el equipo de tu amigo.</p>
+  <a class="btn primary" href="{app}">Abrir en EmuHub</a>
+  <button class="btn" id="copy" type="button">Copiar enlace</button>
+  <ol>
+    <li>¿No se abre? Copia el enlace, abre EmuHub y pégalo en <b>Unirse a una sala</b>.</li>
+    <li>¿No tienes EmuHub? <a href="{download}">Descárgalo</a>, ábrelo una vez y vuelve a pulsar el enlace.</li>
+  </ol>
+</main>
+<script>
+  location.href = "{app}";
+  const copy = document.getElementById("copy");
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      copy.textContent = "Enlace copiado";
+    } catch {
+      copy.textContent = "Selecciona la barra de direcciones y cópiala";
+    }
+  });
+</script>
+</body>
+</html>

@@ -170,7 +170,7 @@ mod tests {
                        "coverRev": 1732000000000000000i64, "favorite": true, "addedAt": 1, "lastPlayed": 2, "playSeconds": 3, "cover": "/c/abc.png"}]
         });
         std::fs::write(d.path().join("library.json"), old.to_string()).unwrap();
-        let s = Store::open_in(d.path(), &detect::System::default()).unwrap();
+        let s = Store::open_in(d.path(), detect::System::default).unwrap();
         let g = s.game("abc").unwrap();
         assert!(g.favorite && g.play_seconds == 3 && g.cover == Some("/c/abc.png".into()));
         assert!(!s.settings().minimize_on_launch && s.settings().remote_hd && s.settings().sounds);
@@ -191,13 +191,13 @@ mod tests {
 
         // Opening it again changes nothing.
         let n = s.emulators().len();
-        assert_eq!(Store::open_in(d.path(), &detect::System::default()).unwrap().emulators().len(), n);
+        assert_eq!(Store::open_in(d.path(), detect::System::default).unwrap().emulators().len(), n);
     }
 
     #[test]
     fn a_library_without_games() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("library.json"), r#"{"version":1,"settings":{},"consoles":{},"games":null}"#).unwrap();
-        assert!(Store::open_in(d.path(), &detect::System::default()).unwrap().games().is_empty());
+        assert!(Store::open_in(d.path(), detect::System::default).unwrap().games().is_empty());
     }
 }

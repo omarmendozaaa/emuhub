@@ -136,12 +136,13 @@ pub fn now() -> i64 {
 impl Store {
     /// Opens the user's library, bringing one from an older version up to
     /// date.
-    pub fn open(system: &detect::System) -> Result<Self> {
-        Self::open_in(&paths::config_dir(), system)
+    pub fn open() -> Result<Self> {
+        Self::open_in(&paths::config_dir(), detect::System::read)
     }
 
-    /// Opens the library kept in a folder.
-    pub fn open_in(dir: &Path, system: &detect::System) -> Result<Self> {
+    /// Opens the library kept in a folder. `system` tells what is installed,
+    /// asked only when an older library has to be brought up to date.
+    pub fn open_in(dir: &Path, system: impl FnOnce() -> detect::System) -> Result<Self> {
         std::fs::create_dir_all(dir.join("covers"))?;
         let file = dir.join("library.json");
         let mut store = Store { dir: dir.to_path_buf(), data: Data { version: VERSION, ..Data::default() } };
@@ -150,7 +151,7 @@ impl Store {
                 serde_json::from_slice(&text).with_context(|| format!("{} está dañado", file.display()))?;
             store.data = if json["version"].as_u64().unwrap_or(1) < VERSION as u64 {
                 std::fs::write(dir.join("library.v1.json"), &text)?;
-                migrate::from_v1(json, system)?
+                migrate::from_v1(json, &system())?
             } else {
                 serde_json::from_value(json).with_context(|| format!("{} no se entiende", file.display()))?
             };
@@ -194,6 +195,17 @@ impl Store {
         let g = g.clone();
         self.save()?;
         Ok(g)
+    }
+
+    /// Notes covers found for several games at once.
+    pub fn set_covers(&mut self, covers: Vec<(String, PathBuf)>) -> Result<()> {
+        for (id, path) in covers {
+            if let Some(g) = self.data.games.iter_mut().find(|g| g.id == id) {
+                g.cover = Some(path);
+                g.cover_rev += 1;
+            }
+        }
+        self.save()
     }
 
     /// Uses an image the user chose as a game's cover.
@@ -390,7 +402,7 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
-        let s = Store::open_in(d.path(), &detect::System::default()).unwrap();
+        let s = Store::open_in(d.path(), detect::System::default).unwrap();
         (d, s)
     }
 
@@ -414,7 +426,7 @@ mod tests {
         assert_eq!(s.emulator_for(&own).unwrap().id, c);
         // Removing one falls back to the rest, also after reopening.
         s.remove_emulator(&b).unwrap();
-        let s = Store::open_in(d.path(), &detect::System::default()).unwrap();
+        let s = Store::open_in(d.path(), detect::System::default).unwrap();
         assert_eq!(s.emulator_for(&g).unwrap().id, a);
         assert_eq!(s.emulators().len(), 2);
     }
