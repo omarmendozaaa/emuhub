@@ -2,3 +2,13 @@
 name = "xtask"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+emuhub-core.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

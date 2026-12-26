@@ -9,7 +9,6 @@ edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 
-
 [workspace.dependencies]
 emuhub-core = { path = "crates/core" }
 emuhub-remote = { path = "crates/remote" }

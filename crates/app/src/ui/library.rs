@@ -448,6 +448,8 @@ fn row(app: &mut App, ui: &mut Ui, r: Rect, margin: f32) {
         spots.push((i, Rect::from_min_size(pos2(x, floor - s.y), s)));
         x += s.x + GAP;
     }
+    // Does not go past the last box.
+    let origin = origin.min((x - GAP - (r.width() - margin * 2.0)).max(0.0));
     let shift = vec2(r.left() + margin - origin, 0.0);
     let visible: Vec<(usize, Rect, Game)> = spots
         .into_iter()
