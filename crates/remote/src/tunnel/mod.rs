@@ -88,10 +88,11 @@ fn guest_proof(c: &quinn::Connection, secret: &[u8]) -> Result<Hmac<Sha256>> {
     Ok(mac(secret, &[b"guest", &ekm]))
 }
 
-/// The cryptography of the tunnel, which both ends are told to use. Ring has
+/// The cryptography of rooms. More than one is compiled in, so it has to be
+/// chosen every time; ring also builds everywhere without more tools. It has
 /// no post-quantum key exchange, nor does it matter for a game's video.
 #[allow(deprecated)]
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 

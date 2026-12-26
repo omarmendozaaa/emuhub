@@ -4,10 +4,12 @@
 use crate::server;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt, stream::{SplitSink, SplitStream}};
+use rustls::ClientConfig;
+use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::{net::TcpStream, sync::Mutex, time::timeout};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config, tungstenite::{Error, Message, client::IntoClientRequest, http::{HeaderValue, StatusCode}, protocol::WebSocketConfig}};
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config, tungstenite::{Error, Message, client::IntoClientRequest, http::{HeaderValue, StatusCode}, protocol::WebSocketConfig}};
 
 /// Everything that travels through the server, which adds `from` to a
 /// guest's messages and routes the host's by `to`.
@@ -41,6 +43,12 @@ pub(crate) struct IceInfo {
     pub candidates: Vec<String>,
 }
 
+/// Trusts the certificates this computer trusts.
+fn tls() -> Result<Arc<ClientConfig>> {
+    let tls = ClientConfig::builder_with_provider(crate::tunnel::provider());
+    Ok(Arc::new(tls.with_safe_default_protocol_versions()?.with_platform_verifier()?.with_no_client_auth()))
+}
+
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// A WebSocket to one room on the server.
@@ -54,7 +62,7 @@ impl Signal {
         let mut req = server::room_url(server, secret, host)?.into_client_request()?;
         req.headers_mut().insert("User-Agent", HeaderValue::from_static("emuhub"));
         let config = WebSocketConfig::default().max_message_size(Some(64 << 10));
-        let dial = connect_async_with_config(req, Some(config), true);
+        let dial = connect_async_tls_with_config(req, Some(config), true, Some(Connector::Rustls(tls()?)));
         let ws = match timeout(Duration::from_secs(10), dial).await.map_err(|_| anyhow!("el servidor de salas no responde"))? {
             Ok((ws, _)) => ws,
             Err(Error::Http(r)) => match r.status() {
@@ -96,5 +104,25 @@ impl Signal {
             }
         }
         bail!("el servidor de salas cerró la conexión")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn encrypts() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("https://{}/?key=x", l.local_addr().unwrap());
+        // What a TLS client says first, before anything answers.
+        let hello = tokio::spawn(async move {
+            let (s, _) = l.accept().await.unwrap();
+            s.readable().await.unwrap();
+            let mut b = [0; 1];
+            s.try_read(&mut b).map(|_| b[0])
+        });
+        assert!(Signal::dial(&server, b"secreto!", true).await.is_err());
+        assert_eq!(hello.await.unwrap().unwrap(), 0x16);
     }
 }

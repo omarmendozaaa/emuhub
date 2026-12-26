@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::{Read, Seek, SeekFrom, Write}, path::Path, sync::LazyLock, time::Duration};
-use ureq::{Agent, http::StatusCode};
+use ureq::{Agent, http::StatusCode, tls::{RootCerts, TlsConfig}};
 
 /// Longest wait for the next bytes of a download; without it a dropped
 /// connection hangs forever.
@@ -16,6 +16,8 @@ static AGENT: LazyLock<Agent> = LazyLock::new(|| {
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .user_agent("EmuHub")
+        // The certificates this computer trusts, as its browsers do.
+        .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
         .build()
         .into()
 });

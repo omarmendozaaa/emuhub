@@ -18,7 +18,7 @@ sha1 = "0.10"
 regex = "1"
 percent-encoding = "2"
 walkdir = "2"
-ureq = "3"
+ureq = { version = "3", features = ["platform-verifier"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
