@@ -1,6 +1,6 @@
 //! Finding emulators already installed on this computer.
 
-use crate::{catalog::{self, Profile}, emulator::{Emulator, Target}, paths};
+use crate::{catalog::{self, Find, Profile}, emulator::{Emulator, Target}, paths};
 use std::{collections::HashSet, path::{Path, PathBuf}, process::Command};
 
 /// An emulator found on this computer.
@@ -49,31 +49,40 @@ impl System {
 
     /// Every copy of an emulator found, best first.
     pub fn find(&self, p: &Profile) -> Vec<Found> {
+        self.locate(&p.find, p.legacy.as_ref().and_then(|l| l.here()))
+            .into_iter()
+            .map(|(target, source)| Found { profile: p.id.clone(), target, source })
+            .collect()
+    }
+
+    /// Every copy of a program found, best first. `legacy` is its place in
+    /// the package older EmuHub versions downloaded.
+    pub fn locate(&self, find: &Find, legacy: Option<&str>) -> Vec<(Target, Source)> {
         let mut out = Vec::new();
-        let mut add = |target, source| out.push(Found { profile: p.id.clone(), target, source });
+        let mut add = |target, source| out.push((target, source));
         if cfg!(windows) {
             let dirs = program_dirs();
-            if let Some(x) = p.find.windows.iter().flat_map(|w| dirs.iter().map(move |d| d.join(w))).find(|x| x.is_file()) {
+            if let Some(x) = find.windows.iter().flat_map(|w| dirs.iter().map(move |d| d.join(w))).find(|x| x.is_file()) {
                 add(Target::Program(x), Source::System);
             }
         } else if cfg!(target_os = "macos") {
             let dirs = [PathBuf::from("/Applications"), paths::home().join("Applications")];
-            if let Some(x) = p.find.macos.iter().flat_map(|m| dirs.iter().map(move |d| d.join(m))).find(|x| x.is_file()) {
+            if let Some(x) = find.macos.iter().flat_map(|m| dirs.iter().map(move |d| d.join(m))).find(|x| x.is_file()) {
                 add(Target::Program(x), Source::System);
             }
-        } else if let Some(x) = p.find.bins.iter().find_map(|b| paths::which(b)) {
+        } else if let Some(x) = find.bins.iter().find_map(|b| paths::which(b)) {
             add(Target::Program(x), Source::System);
         }
-        if let Some(id) = p.find.flatpak.as_ref().filter(|id| self.flatpaks.contains(*id)) {
+        if let Some(id) = find.flatpak.as_ref().filter(|id| self.flatpaks.contains(*id)) {
             add(Target::Flatpak(id.clone()), Source::Flatpak);
         }
-        if let Some(prefix) = &p.find.appimage {
+        if let Some(prefix) = &find.appimage {
             let name = |a: &Path| a.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
             if let Some(a) = self.appimages.iter().find(|a| name(a).starts_with(prefix)) {
                 add(Target::Program(a.clone()), Source::AppImage);
             }
         }
-        if let Some(l) = p.legacy.as_ref().and_then(|l| l.here()).and_then(|l| self.legacy_program(l)) {
+        if let Some(l) = legacy.and_then(|l| self.legacy_program(l)) {
             add(Target::Program(l), Source::Legacy);
         }
         out
@@ -87,11 +96,6 @@ impl System {
     /// Every catalogue emulator found on this computer.
     pub fn find_all(&self) -> Vec<Found> {
         catalog::all().iter().flat_map(|p| self.find(p)).collect()
-    }
-
-    /// Whether a Flatpak application is installed.
-    pub fn has_flatpak(&self, id: &str) -> bool {
-        self.flatpaks.contains(id)
     }
 }
 

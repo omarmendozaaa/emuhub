@@ -21,6 +21,7 @@ pub struct Console {
     pub folder_games: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn c(
     id: &'static str,
     name: &'static str,

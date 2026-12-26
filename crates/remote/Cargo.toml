@@ -2,3 +2,38 @@
 name = "emuhub-remote"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.22"
+emuhub-core.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+hex.workspace = true
+hmac = "0.12"
+if-addrs = "0.16"
+log.workspace = true
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rand = "0.9"
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+socket2 = "0.6"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "process", "macros"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+ureq = "3"
+url.workspace = true
+webrtc-ice = "0.17"
+webrtc-util = { version = "0.17", default-features = false, features = ["conn"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_XboxController"] }
+winreg = "0.55"
+
+[dev-dependencies]
+tempfile.workspace = true
