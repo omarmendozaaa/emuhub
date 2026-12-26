@@ -1,7 +1,7 @@
 //! Playing with friends: opening a room for a game or joining one.
 
 use crate::{app::{App, Panel}, sound::Sound, ui};
-use emuhub_core::{Game, launch::Refusal, paths, prepare};
+use emuhub_core::{Game, launch, paths, prepare};
 use emuhub_remote::{self as remote, Cancel, Guest, GuestOptions, Host, HostEvent, HostOptions, MOONLIGHT, Player, SUNSHINE, Seat};
 use std::{path::PathBuf, sync::{Arc, Mutex}, thread, time::Duration};
 
@@ -160,6 +160,10 @@ impl App {
             self.fail(why);
             return self.open_settings(ui::settings::Section::Friends);
         }
+        // Fail now, not with a guest waiting, if the game cannot be played.
+        if let Err(r) = launch::can_play(&g, self.store.emulator_for(&g)) {
+            return self.refused(r);
+        }
         self.sound(Sound::Ok);
         self.panel = Panel::Setup(Setup { limits: self.limits(&g), game: g.id, host_plays: true, players: 2 });
         ui::focus_first(&self.ctx);
@@ -170,13 +174,6 @@ impl App {
     pub fn open_room(&mut self, s: Setup) {
         self.panel = Panel::None;
         let Some(g) = self.store.game(&s.game).cloned() else { return };
-        // Fail now, not with a guest waiting, if the game has no emulator.
-        if let Some(message) = match self.store.emulator_for(&g) {
-            None => Some(format!("Añade un emulador para jugar a {}", g.title)),
-            Some(e) => e.problem(Some(&g.console)),
-        } {
-            return self.refused(Refusal::Setup { console: g.console, message });
-        }
         let Some(sunshine) = SUNSHINE.find(&self.store.settings().sunshine, &self.system) else { return };
         let players = remote::clamp_players(s.players, s.host_plays, s.limits.most);
         let (cancel, slot) = (Cancel::new(), HostSlot::default());

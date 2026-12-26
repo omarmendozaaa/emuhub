@@ -65,13 +65,8 @@ fn files(n: usize) -> String {
     if n == 1 { "1 archivo válido".into() } else { format!("{n} archivos válidos") }
 }
 
-/// Validates everything a game needs and returns the command to run. It also
-/// copies BIOS files where the emulator looks for them, installs firmware on
-/// first use and prepares the emulator's configuration.
-///
-/// `installing` is called with the emulator's name before a firmware
-/// installation, which takes a while and shows the emulator's own windows.
-pub fn prepare_game(g: &Game, e: Option<&Emulator>, installing: impl Fn(&str)) -> Result<Invocation, Refusal> {
+/// Checks everything a game needs, without touching anything.
+pub fn can_play<'a>(g: &Game, e: Option<&'a Emulator>) -> Result<&'a Emulator, Refusal> {
     let refuse = |message: String| Refusal::Setup { console: g.console.clone(), message };
     let short = console(&g.console).map_or(g.console.as_str(), |c| c.short);
     if !g.path.exists() {
@@ -81,16 +76,28 @@ pub fn prepare_game(g: &Game, e: Option<&Emulator>, installing: impl Fn(&str)) -
     if let Some(p) = e.problem(Some(&g.console)) {
         return Err(refuse(format!("{}: {p}", e.name)));
     }
-    for (r, st) in requirements(&g.console, Some(e)) {
-        if !st.ok && st.blocks {
-            return Err(refuse(format!("{}: {}", r.label, st.detail)));
-        }
+    match requirements(&g.console, Some(e)).into_iter().find(|(_, st)| !st.ok && st.blocks) {
+        Some((r, st)) => Err(refuse(format!("{}: {}", r.label, st.detail))),
+        None => Ok(e),
+    }
+}
+
+/// Checks a game and returns the command to run. It also copies BIOS files
+/// where the emulator looks for them, installs firmware on first use and
+/// prepares the emulator's configuration.
+///
+/// `installing` is called with the emulator's name before a firmware
+/// installation, which takes a while and shows the emulator's own windows.
+pub fn prepare_game(g: &Game, e: Option<&Emulator>, installing: impl Fn(&str)) -> Result<Invocation, Refusal> {
+    let e = can_play(g, e)?;
+    for (r, _) in requirements(&g.console, Some(e)) {
         provide(r, e, &installing)?;
     }
     // A room that ended badly may have left its gamepad assignment behind.
     prepare::restore_seats(e)?;
     prepare::prepare(e)?;
-    e.command(&g.console, &g.path).ok_or_else(|| refuse(format!("No se puede abrir {}", e.name)))
+    let refuse = || Refusal::Setup { console: g.console.clone(), message: format!("No se puede abrir {}", e.name) };
+    e.command(&g.console, &g.path).ok_or_else(refuse)
 }
 
 /// Gives the emulator the user's BIOS or firmware if it lacks it.

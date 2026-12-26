@@ -146,9 +146,9 @@ mod tests {
     fn loads_pictures() {
         let d = std::env::temp_dir().join(format!("emuhub-img-{}.png", std::process::id()));
         image::RgbImage::from_pixel(1400, 2000, image::Rgb([200, 10, 10])).save(&d).unwrap();
-        assert_eq!(load(&d, Kind::Cover).unwrap().size, [448, 640]);
+        assert_eq!(load(&d, Kind::Cover).unwrap().resolution(), [448, 640]);
         let b = load(&d, Kind::Backdrop).unwrap();
-        assert_eq!((b.size, b.pixels[500].r()), ([128, 80], 200));
+        assert_eq!((b.resolution(), b.pixels()[500].r()), ([128, 80], 200));
         std::fs::write(&d, "no").unwrap();
         assert!(load(&d, Kind::Cover).is_err());
         std::fs::remove_file(d).unwrap();

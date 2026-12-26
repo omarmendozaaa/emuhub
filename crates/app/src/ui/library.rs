@@ -352,7 +352,7 @@ fn game_box(app: &mut App, p: &Painter, g: &Game, slot: Rect, lifted: f32) -> Re
     let shadow = Shadow { offset: [0, 4 + (8.0 * lifted) as i8], blur: 14 + (18.0 * lifted) as u8, spread: 0, color: Color32::from_black_alpha(if c.dark { 130 } else { 80 }) };
     p.add(shadow.as_shape(r, ROUND));
     match cover {
-        Some(t) => drop(egui::Image::new(&t).corner_radius(ROUND).paint_at(&egui_ui(p, r), r)),
+        Some(t) => egui::Image::new(&t).corner_radius(ROUND).paint_at(&egui_ui(p, r), r),
         None => blank_box(p, g, r),
     }
     p.rect_stroke(r, ROUND, Stroke::new(1.0, Color32::from_white_alpha(26)), StrokeKind::Inside);

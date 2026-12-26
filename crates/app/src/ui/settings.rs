@@ -105,11 +105,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical().id_salt((s.section as u8, s.console.clone(), s.emulators.key())).auto_shrink(false).show(&mut inner, |ui| {
         let margin = if wide { 40.0 } else { 28.0 };
         Frame::new().inner_margin(Margin { left: margin as i8, right: margin as i8, top: 36, bottom: 40 }).show(ui, |ui| {
-            ui.set_max_width(780.0);
-            ui.set_width(ui.available_width().min(780.0));
+            let width = ui.available_width().min(780.0);
+            ui.set_max_width(width);
+            ui.set_width(width);
             if !wide {
                 let mut section = s.section;
-                if choice(ui, &mut section, &SECTIONS) {
+                if not_first(ui, |ui| choice(ui, &mut section, &SECTIONS)) {
                     s.go(section);
                 }
                 ui.add_space(14.0);
@@ -233,7 +234,7 @@ fn console(app: &mut App, ui: &mut Ui, s: &mut State, c: &'static emuhub_core::C
                 let g = lines(ui.painter(), &d.to_string_lossy(), theme::text(15.0), ink, w, 1);
                 let (r, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
                 ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, ink);
-                if button_with(ui, "Quitar", Look::Quiet, None).clicked() {
+                if not_first(ui, |ui| button(ui, "Quitar", Look::Quiet)) {
                     cfg.rom_dirs.remove(i);
                 }
             });

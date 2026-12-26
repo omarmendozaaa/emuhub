@@ -32,7 +32,7 @@ fn item(ui: &mut Ui, text: &str, danger: bool) -> bool {
 
 fn game(app: &mut App, id: String) {
     let Some(g) = app.store.game(&id).cloned() else { return };
-    let mut then: Option<Box<dyn FnOnce(&mut App)>> = None;
+    let mut then: Option<fn(&mut App, &str)> = None;
     let closed = dialog(app, "game", 420.0, |app, ui| {
         let p = pal(ui.ctx());
         heading(ui, &g.title, 21.0);
@@ -40,19 +40,15 @@ fn game(app: &mut App, id: String) {
         ui.label(path);
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.y = 2.0;
-        let mut on = |ui: &mut Ui, text: &str, danger: bool, f: Box<dyn FnOnce(&mut App)>| {
+        let mut on = |ui: &mut Ui, text: &str, danger: bool, f: fn(&mut App, &str)| {
             if item(ui, text, danger) {
                 then = Some(f);
             }
         };
-        let id = |f: fn(&mut App, &str)| {
-            let id = g.id.clone();
-            Box::new(move |a: &mut App| f(a, &id))
-        };
-        on(ui, "Jugar", false, id(App::play));
-        on(ui, "Invitar amigos…", false, id(App::invite));
-        on(ui, if g.favorite { "Quitar de favoritos" } else { "Añadir a favoritos" }, false, id(App::toggle_favorite));
-        on(ui, "Cambiar portada…", false, id(|a, id| a.choose_cover(id.into())));
+        on(ui, "Jugar", false, App::play);
+        on(ui, "Invitar amigos…", false, App::invite);
+        on(ui, if g.favorite { "Quitar de favoritos" } else { "Añadir a favoritos" }, false, App::toggle_favorite);
+        on(ui, "Cambiar portada…", false, |a, id| a.choose_cover(id.into()));
         let able: Vec<_> = app.store.emulators().iter().filter(|e| e.runs(&g.console)).map(|e| (e.id.clone(), e.name.clone())).collect();
         if able.len() > 1 {
             ui.add_space(8.0);
@@ -75,22 +71,22 @@ fn game(app: &mut App, id: String) {
             });
             ui.add_space(8.0);
         }
-        on(ui, "Unirse a la sala de un amigo…", false, Box::new(|a| {
+        on(ui, "Unirse a la sala de un amigo…", false, |a, _| {
             a.panel = Panel::Join { code: String::new(), invited: false };
             focus_first(&a.ctx);
-        }));
-        on(ui, "Quitar de la biblioteca", true, id(|a, id| {
+        });
+        on(ui, "Quitar de la biblioteca", true, |a, id| {
             let title = a.store.game(id).map_or(String::new(), |g| g.title.clone());
             let r = a.store.remove_game(id);
             if a.check(r).is_some() {
                 a.say(format!("{title} quitado. Si el archivo sigue ahí, volverá al buscar juegos."));
             }
             a.shelf.refresh(&a.store);
-        }));
-        on(ui, "Cancelar", false, Box::new(|_| {}));
+        });
+        on(ui, "Cancelar", false, |_, _| {});
     });
     match then {
-        Some(f) => f(app),
+        Some(f) => f(app, &id),
         None if closed || app.input.take(Act::Options) => app.close_panel(),
         None => app.panel = Panel::Game(id),
     }
@@ -195,10 +191,11 @@ fn seats(ui: &mut Ui, r: &mut HostRoom, playing: bool) {
             if resp.clicked() {
                 r.moving = if moving { None } else { Some(i) };
             }
+            // While held, the arrows move the player, not the focus.
+            let held = r.moving == Some(i);
+            let filter = EventFilter { vertical_arrows: held, horizontal_arrows: held, ..Default::default() };
+            ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, filter));
             if moving {
-                // The arrows move the player, not the focus.
-                let filter = EventFilter { vertical_arrows: true, horizontal_arrows: true, ..Default::default() };
-                ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, filter));
                 let (up, down) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
                 if up || down {
                     step = Some((i, if up { -1 } else { 1 }));
@@ -219,7 +216,8 @@ fn seats(ui: &mut Ui, r: &mut HostRoom, playing: bool) {
 fn invitation(app: &mut App, ui: &mut Ui, code: &str) {
     let p = pal(ui.ctx());
     ui.horizontal(|ui| {
-        let w = ui.available_width() - 112.0;
+        let copy = lines(ui.painter(), "Copiar", theme::strong(15.0), p.text, 200.0, 1).size().x + 32.0;
+        let w = ui.available_width() - copy - ui.spacing().item_spacing.x;
         let (rect, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
         ui.painter().rect_filled(rect, 7.0, p.bg);
         let g = lines(ui.painter(), code, theme::text(15.0), p.text, w - 24.0, 1);
@@ -263,7 +261,7 @@ fn host(app: &mut App) {
         let waiting: Vec<String> = r.waiting().iter().map(|p| p.label()).collect();
         if !waiting.is_empty() {
             let one = waiting.len() == 1;
-            status(ui, Mark::Warn, format!("{} aún no {}: {} pulsar un botón de su mando.", waiting.join(", "), if one { "está listo" } else { "están listos" }, if one { "tiene que" } else { "tienen que" }));
+            status(ui, Mark::Warn, format!("{} aún no {}: {} pulsar un botón de su mando.", waiting.join(", "), if one { "puede jugar" } else { "pueden jugar" }, if one { "tiene que" } else { "tienen que" }));
         } else if free == 0 {
             status(ui, Mark::Ok, "Todos listos. Puedes empezar.");
         } else if filled > r.host_plays as usize {
@@ -328,6 +326,7 @@ fn join(app: &mut App, mut code: String, invited: bool) {
         muted(ui, "No necesitas tener el juego: lo ves y lo juegas desde el equipo de tu amigo.");
         ui.add_space(6.0);
         let have = !code.trim().is_empty();
+        let mut pasted = false;
         ui.horizontal(|ui| {
             let w = ui.available_width() - 100.0;
             let start = ui.data(|d| d.get_temp::<bool>(Id::unique("focus-first"))).is_some();
@@ -343,6 +342,7 @@ fn join(app: &mut App, mut code: String, invited: bool) {
                 && let Ok(t) = arboard::Clipboard::new().and_then(|mut c| c.get_text())
             {
                 code = t.trim().into();
+                pasted = !code.is_empty();
             }
         });
         ui.add_space(4.0);
@@ -352,7 +352,13 @@ fn join(app: &mut App, mut code: String, invited: bool) {
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(have, |ui| go |= button(ui, "Unirse", Look::Primary));
+            ui.add_enabled_ui(have || pasted, |ui| {
+                let r = button_with(ui, "Unirse", Look::Primary, None);
+                if pasted {
+                    r.request_focus();
+                }
+                go |= r.clicked();
+            });
             cancel = button(ui, "Cancelar", Look::Normal);
         });
     });

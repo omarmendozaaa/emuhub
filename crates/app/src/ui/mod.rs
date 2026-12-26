@@ -304,12 +304,11 @@ fn field(ui: &mut Ui, id: &str, value: &mut String, hint: &str, width: f32) -> R
         .event_filter(EventFilter { horizontal_arrows: true, vertical_arrows: false, tab: false, escape: false })
         .frame(Frame::new().fill(p.bg).stroke(Stroke::new(1.0, p.line)).corner_radius(7).inner_margin(Margin::symmetric(12, 9)));
     // Not where to start: a gamepad has little to write with.
-    let r = not_first(ui, |ui| {
+    not_first(ui, |ui| {
         let r = ui.add(edit);
         control(ui, &r, 7.0);
         r
-    });
-    r
+    })
 }
 
 fn label(ui: &mut Ui, text: &str) {
@@ -451,7 +450,7 @@ fn dialog(app: &mut App, id: &str, width: f32, add: impl FnOnce(&mut App, &mut U
     let p = pal(&app.ctx);
     let screen = app.ctx.content_rect();
     let ctx = app.ctx.clone();
-    let r = egui::Modal::new(Id::unique(id))
+    let r = egui::Modal::new(Id::unique(("dialog", id)))
         .backdrop_color(if p.dark { Color32::from_black_alpha(170) } else { Color32::from_black_alpha(110) })
         .frame(Frame::new().fill(p.panel).corner_radius(14).inner_margin(Margin::same(28)))
         .show(&ctx, |ui| {
