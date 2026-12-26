@@ -1,0 +1,4 @@
+[package]
+name = "emuhub"
+version.workspace = true
+edition.workspace = true

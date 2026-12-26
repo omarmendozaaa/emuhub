@@ -1,0 +1,4 @@
+[package]
+name = "emuhub-remote"
+version.workspace = true
+edition.workspace = true

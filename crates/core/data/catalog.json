@@ -1,0 +1,184 @@
+[
+  {
+    "id": "snes9x", "name": "Snes9x", "consoles": ["snes"],
+    "site": "https://github.com/snes9xgit/snes9x/releases",
+    "args": { "linux": "{rom}", "windows": "-fullscreen {rom}", "macos": "{rom}" },
+    "find": {
+      "bins": ["snes9x-gtk", "snes9x"], "flatpak": "com.snes9x.Snes9x", "appimage": "snes9x",
+      "windows": ["snes9x-x64.exe", "snes9x.exe"], "macos": ["Snes9x.app/Contents/MacOS/Snes9x"]
+    },
+    "legacy": { "linux": "snes9x/AppRun", "windows": "snes9x/snes9x-x64.exe" }
+  },
+  {
+    "id": "bsnes", "name": "bsnes", "consoles": ["snes"],
+    "site": "https://github.com/bsnes-emu/bsnes/releases",
+    "args": "--fullscreen {rom}",
+    "find": { "bins": ["bsnes"], "flatpak": "dev.bsnes.bsnes", "windows": ["bsnes.exe"], "macos": ["bsnes.app/Contents/MacOS/bsnes"] }
+  },
+  {
+    "id": "mesen", "name": "Mesen", "consoles": ["nes", "snes", "gb", "gba"],
+    "site": "https://github.com/SourMesen/Mesen2/releases",
+    "args": "--fullscreen {rom}",
+    "find": { "bins": ["Mesen", "mesen"], "appimage": "mesen", "windows": ["Mesen.exe"], "macos": ["Mesen.app/Contents/MacOS/Mesen"] }
+  },
+  {
+    "id": "rmg", "name": "Rosalie's Mupen GUI", "consoles": ["n64"],
+    "site": "https://github.com/Rosalie241/RMG/releases",
+    "args": "--fullscreen --quit-after-emulation {rom}",
+    "find": { "bins": ["RMG", "rmg"], "flatpak": "com.github.Rosalie241.RMG", "appimage": "rmg", "windows": ["RMG.exe"] },
+    "legacy": { "linux": "rmg/AppRun", "windows": "rmg/RMG.exe" },
+    "data": { "linux": "{xdgconfig}/RMG", "windows": "{root}/Config" },
+    "setup": {
+      "config": "{data}/mupen64plus.cfg",
+      "summary": "Asigna un mando a cada uno de los 4 puertos si aún no los has configurado, evita que la partida se pause al cambiar de ventana y que pida confirmación al salir.",
+      "settings": [
+        ["Rosalie's Mupen GUI", "ConfirmExitWhileInGame", "False"],
+        ["Rosalie's Mupen GUI", "PauseEmulationOnFocusLoss", "False"]
+      ],
+      "profiles": "rmg-controls.cfg"
+    },
+    "padsAtStart": true
+  },
+  {
+    "id": "simple64", "name": "simple64", "consoles": ["n64"],
+    "site": "https://simple64.github.io",
+    "args": "--nogui {rom}",
+    "find": { "bins": ["simple64-gui"], "flatpak": "io.github.simple64.simple64", "windows": ["simple64-gui.exe"] }
+  },
+  {
+    "id": "mupen64plus", "name": "Mupen64Plus", "consoles": ["n64"],
+    "site": "https://mupen64plus.org",
+    "args": "--fullscreen {rom}",
+    "find": { "bins": ["mupen64plus"], "windows": ["mupen64plus-ui-console.exe"] }
+  },
+  {
+    "id": "ares", "name": "ares", "consoles": ["n64", "snes", "nes", "md", "gb", "gba"],
+    "site": "https://ares-emu.net",
+    "args": "--fullscreen {rom}",
+    "find": { "bins": ["ares"], "flatpak": "dev.ares.ares", "windows": ["ares.exe"], "macos": ["ares.app/Contents/MacOS/ares"] }
+  },
+  {
+    "id": "duckstation", "name": "DuckStation", "consoles": ["ps1"],
+    "site": "https://github.com/stenzek/duckstation/releases",
+    "args": "-batch -fullscreen {rom}",
+    "find": {
+      "bins": ["duckstation-qt", "duckstation"], "flatpak": "org.duckstation.DuckStation", "appimage": "duckstation",
+      "windows": ["duckstation-qt-x64-ReleaseLTCG.exe"], "macos": ["DuckStation.app/Contents/MacOS/DuckStation"]
+    },
+    "legacy": { "linux": "duckstation/AppRun", "windows": "duckstation/duckstation-qt-x64-ReleaseLTCG.exe" },
+    "data": { "linux": "{duckstationdir}", "windows": "{documents}/DuckStation", "macos": "{home}/Library/Application Support/DuckStation" },
+    "bios": { "ps1.bios": "{data}/bios" },
+    "setup": {
+      "config": "{data}/settings.ini",
+      "summary": "Omite el asistente inicial y añade tu mando junto al teclado si aún no hay ninguno asignado.",
+      "template": "duckstation.ini",
+      "settings": [["Main", "SetupWizardIncomplete", "false"]],
+      "controls": "duckstation-controls.ini",
+      "screensaver": ["Main", "InhibitScreensaver"],
+      "seats": {
+        "sections": ["Pad1", "Pad2"],
+        "multitap": {
+          "section": "ControllerPorts", "key": "MultitapMode", "on": "Port1Only", "off": "Disabled",
+          "sections": ["Pad1", "Pad3", "Pad4", "Pad5"]
+        }
+      }
+    }
+  },
+  {
+    "id": "pcsx2", "name": "PCSX2", "consoles": ["ps2"],
+    "site": "https://pcsx2.net/downloads",
+    "args": "-batch -nogui -fullscreen -- {rom}",
+    "find": {
+      "bins": ["pcsx2-qt", "pcsx2"], "flatpak": "net.pcsx2.PCSX2", "appimage": "pcsx2",
+      "windows": ["PCSX2/pcsx2-qt.exe", "pcsx2-qt.exe"], "macos": ["PCSX2.app/Contents/MacOS/PCSX2"]
+    },
+    "legacy": { "linux": "pcsx2/AppRun", "windows": "pcsx2/pcsx2-qt.exe" },
+    "data": { "linux": "{xdgconfig}/PCSX2", "windows": "{documents}/PCSX2", "macos": "{home}/Library/Application Support/PCSX2" },
+    "bios": { "ps2.bios": "{data}/bios" }
+  },
+  {
+    "id": "rpcs3", "name": "RPCS3", "consoles": ["ps3"],
+    "site": "https://rpcs3.net/download",
+    "args": "--no-gui {rom}",
+    "find": {
+      "bins": ["rpcs3"], "flatpak": "net.rpcs3.RPCS3", "appimage": "rpcs3",
+      "windows": ["RPCS3/rpcs3.exe", "rpcs3.exe"], "macos": ["RPCS3.app/Contents/MacOS/rpcs3"]
+    },
+    "legacy": { "linux": "rpcs3/app.AppImage", "windows": "rpcs3/rpcs3.exe" },
+    "data": { "linux": "{xdgconfig}/rpcs3", "windows": "{root}", "macos": "{home}/Library/Application Support/rpcs3" },
+    "firmware": {
+      "requirement": "ps3.firmware",
+      "installed": "{data}/dev_flash/vsh/module/vsh.self",
+      "install": "--installfw {file}"
+    }
+  },
+  {
+    "id": "dolphin", "name": "Dolphin", "consoles": ["gc", "wii"],
+    "site": "https://dolphin-emu.org/download",
+    "args": "-b -C Dolphin.Display.Fullscreen=True -e {rom}",
+    "find": {
+      "bins": ["dolphin-emu", "dolphin-emu-qt"], "flatpak": "org.DolphinEmu.dolphin-emu", "appimage": "dolphin",
+      "windows": ["Dolphin/Dolphin.exe", "Dolphin-x64/Dolphin.exe", "Dolphin.exe"], "macos": ["Dolphin.app/Contents/MacOS/Dolphin"]
+    }
+  },
+  {
+    "id": "mgba", "name": "mGBA", "consoles": ["gba", "gb"],
+    "site": "https://mgba.io/downloads.html",
+    "args": "-f {rom}",
+    "find": {
+      "bins": ["mgba-qt", "mgba"], "flatpak": "io.mgba.mGBA", "appimage": "mgba",
+      "windows": ["mGBA/mGBA.exe", "mGBA.exe"], "macos": ["mGBA.app/Contents/MacOS/mGBA"]
+    }
+  },
+  {
+    "id": "melonds", "name": "melonDS", "consoles": ["nds"],
+    "site": "https://melonds.kuribo64.net/downloads.php",
+    "args": "-f {rom}",
+    "find": {
+      "bins": ["melonDS"], "flatpak": "net.kuribo64.melonDS", "appimage": "melonds",
+      "windows": ["melonDS.exe"], "macos": ["melonDS.app/Contents/MacOS/melonDS"]
+    }
+  },
+  {
+    "id": "ppsspp", "name": "PPSSPP", "consoles": ["psp"],
+    "site": "https://www.ppsspp.org/download",
+    "args": "--fullscreen --pause-menu-exit {rom}",
+    "find": {
+      "bins": ["PPSSPPSDL", "PPSSPPQt", "ppsspp"], "flatpak": "org.ppsspp.PPSSPP", "appimage": "ppsspp",
+      "windows": ["PPSSPP/PPSSPPWindows64.exe", "PPSSPPWindows64.exe"], "macos": ["PPSSPPSDL.app/Contents/MacOS/PPSSPPSDL"]
+    }
+  },
+  {
+    "id": "flycast", "name": "Flycast", "consoles": ["dc"],
+    "site": "https://github.com/flyinghead/flycast/releases",
+    "args": "-config window:fullscreen=yes {rom}",
+    "find": {
+      "bins": ["flycast"], "flatpak": "org.flycast.Flycast", "appimage": "flycast",
+      "windows": ["flycast.exe"], "macos": ["Flycast.app/Contents/MacOS/Flycast"]
+    }
+  },
+  {
+    "id": "retroarch", "name": "RetroArch", "consoles": ["nes", "snes", "n64", "gb", "gba", "nds", "ps1", "psp", "md", "dc"],
+    "site": "https://www.retroarch.com/?page=platforms",
+    "args": "-f -L {core} {rom}",
+    "find": {
+      "bins": ["retroarch"], "flatpak": "org.libretro.RetroArch", "appimage": "retroarch",
+      "windows": ["C:/RetroArch-Win64/retroarch.exe", "RetroArch/retroarch.exe", "retroarch.exe"],
+      "macos": ["RetroArch.app/Contents/MacOS/RetroArch"]
+    },
+    "data": { "linux": "{xdgconfig}/retroarch", "windows": "{root}", "macos": "{home}/Library/Application Support/RetroArch" },
+    "bios": { "ps1.bios": "{data}/system" },
+    "cores": {
+      "nes": ["nestopia", "mesen", "fceumm"],
+      "snes": ["snes9x", "bsnes"],
+      "n64": ["mupen64plus_next", "parallel_n64"],
+      "gb": ["gambatte", "sameboy", "mgba"],
+      "gba": ["mgba", "vbam"],
+      "nds": ["melondsds", "melonds", "desmume"],
+      "ps1": ["mednafen_psx_hw", "swanstation", "pcsx_rearmed"],
+      "psp": ["ppsspp"],
+      "md": ["genesis_plus_gx", "picodrive"],
+      "dc": ["flycast"]
+    }
+  }
+]
