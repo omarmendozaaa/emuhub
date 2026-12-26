@@ -1,9 +1,9 @@
 //! The application: what is open, what is running and what happens in the
 //! background.
 
-use crate::{game::Running, glyphs::Glyphs, images::Images, input::{Act, Input}, room::Room, single::Instance, sound::{Player, Sound}, theme, ui, updates::Updates};
+use crate::{game::Running, glyphs::Glyphs, images::Images, input::Input, room::Room, single::Instance, sound::{Player, Sound}, theme, ui::{self, Page, browse::{Browse, Want}}, updates::Updates};
 use eframe::egui::{self, Context, RawInput, ViewportCommand};
-use emuhub_core::{Game, Settings, Store, covers::Fetcher, detect::System, links, requirements, scan};
+use emuhub_core::{Game, Settings, Store, covers::Fetcher, detect::System, links, requirements, scan, store::Theme};
 use std::{fmt::Display, path::PathBuf, sync::{Arc, mpsc}, thread, time::{Duration, Instant}};
 
 /// Something a background thread wants done with the application.
@@ -35,18 +35,6 @@ impl Toast {
     }
 }
 
-/// What covers the library, if anything.
-pub enum Panel {
-    None,
-    Settings(ui::settings::State),
-    /// The actions of a game.
-    Game(String),
-    /// Who plays, before opening a room.
-    Setup(crate::room::Setup),
-    /// The code of a friend's room, and whether it came from a link.
-    Join { code: String, invited: bool },
-}
-
 pub struct App {
     pub ctx: Context,
     pub tasks: Tasks,
@@ -59,18 +47,32 @@ pub struct App {
     pub glyphs: Glyphs,
     pub images: Images,
     player: Player,
-    pub shelf: ui::library::Shelf,
-    pub panel: Panel,
+    pub home: ui::home::Home,
+    pub shelf: ui::collection::Shelf,
+    /// What is open over the first screen, the last one on top.
+    pub pages: Vec<Box<dyn Page>>,
+    /// When the screen last changed for another.
+    pub turned: Instant,
+    /// Goes up whenever the library changes.
+    pub changes: u64,
+    /// Where the player is while a game runs.
+    pub busy: ui::list::List,
+    /// The player asked once to close a room with guests in it.
+    pub closing: bool,
     pub toasts: Vec<Toast>,
     pub running: Option<Running>,
     /// A game is about to start.
     pub launching: bool,
+    pub opening: Option<String>,
     pub room: Room,
     pub updates: Updates,
     pub scanning: bool,
     /// Covers found and wanted, while they download.
     pub covers: Option<(usize, usize)>,
-    applied: Option<Settings>,
+    /// What the desktop prefers, where the window system does not say.
+    desktop_dark: bool,
+    dark: Option<bool>,
+    fullscreen: bool,
 }
 
 impl App {
@@ -86,7 +88,13 @@ impl App {
             input: Input::start(&ctx),
             images: Images::new(&ctx),
             player: Player::start(),
-            shelf: ui::library::Shelf::new(&store),
+            home: Default::default(),
+            shelf: Default::default(),
+            turned: Instant::now(),
+            changes: 0,
+            busy: Default::default(),
+            closing: false,
+            fullscreen: store.settings().fullscreen,
             updates: Updates::default(),
             ctx,
             rx,
@@ -94,16 +102,23 @@ impl App {
             system: Arc::default(),
             looking: false,
             glyphs: Glyphs::Keyboard,
-            panel: Panel::None,
+            pages: vec![],
             toasts: vec![],
             running: None,
             launching: false,
+            opening: None,
             room: Room::None,
             scanning: false,
             covers: None,
-            applied: None,
+            desktop_dark: false,
+            dark: None,
             tasks: tasks.clone(),
         };
+        app.library_changed();
+        if app.store.settings().theme == Theme::Auto {
+            // Asked before the first picture: a flash of white is worse.
+            app.desktop_dark = theme::desktop_is_dark();
+        }
         app.apply_settings();
         instance.listen(move |link| tasks.send(move |app| app.open_link(link)));
         if let Err(e) = requirements::ensure_bios_dirs().map_err(Into::into).and_then(|_| app.store.guess_rom_dirs()) {
@@ -170,12 +185,15 @@ impl App {
     }
 
     fn apply_settings(&mut self) {
-        let s = self.store.settings().clone();
-        let old = self.applied.replace(s.clone());
-        if old.as_ref().is_none_or(|o| o.theme != s.theme) {
-            theme::apply(&self.ctx, s.theme);
+        let s = self.store.settings();
+        let dark = match s.theme {
+            Theme::Auto => self.ctx.system_theme().map_or(self.desktop_dark, |t| t == egui::Theme::Dark),
+            t => t == Theme::Night,
+        };
+        if self.dark.replace(dark) != Some(dark) {
+            theme::apply(&self.ctx, dark);
         }
-        if old.is_some_and(|o| o.fullscreen != s.fullscreen) {
+        if std::mem::replace(&mut self.fullscreen, s.fullscreen) != s.fullscreen {
             self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(s.fullscreen));
         }
     }
@@ -187,14 +205,23 @@ impl App {
         }
         self.spawn(|| {
             let s = Arc::new(System::read());
+            let dark = theme::desktop_is_dark();
             move |app: &mut App| {
                 app.system = s;
+                app.desktop_dark = dark;
                 app.looking = false;
             }
         });
     }
 
     // ---- Library ----
+
+    /// Takes in changes to the library.
+    pub fn library_changed(&mut self) {
+        self.home.refresh(&self.store);
+        self.shelf.refresh(&self.store);
+        self.changes += 1;
+    }
 
     /// Looks for games. `asked` says the user did, and wants to know.
     pub fn scan(&mut self, asked: bool) {
@@ -215,7 +242,7 @@ impl App {
                         app.scan(false);
                     }
                 }
-                app.shelf.refresh(&app.store);
+                app.library_changed();
                 if asked {
                     match app.store.games().len() {
                         0 => app.say("No se encontraron juegos. Revisa las carpetas en Ajustes."),
@@ -269,7 +296,7 @@ impl App {
         if !found.is_empty() {
             let r = self.store.set_covers(found);
             self.check(r);
-            self.shelf.refresh(&self.store);
+            self.library_changed();
         }
     }
 
@@ -277,29 +304,17 @@ impl App {
         let r = self.store.update_game(id, |g| g.favorite = !g.favorite);
         if let Some(g) = self.check(r) {
             self.say(if g.favorite { format!("{} añadido a favoritos", g.title) } else { format!("{} quitado de favoritos", g.title) });
-            self.shelf.refresh(&self.store);
+            self.library_changed();
         }
     }
 
-    /// Asks for a file or a folder, without stopping the interface.
-    pub fn ask(&self, dialog: rfd::FileDialog, folder: bool, then: impl FnOnce(&mut App, PathBuf) + Send + 'static) {
-        self.spawn(move || {
-            let chosen = if folder { dialog.pick_folder() } else { dialog.pick_file() };
-            move |app: &mut App| {
-                if let Some(p) = chosen {
-                    then(app, p);
-                }
-            }
-        });
-    }
-
     pub fn choose_cover(&mut self, id: String) {
-        let dialog = rfd::FileDialog::new().set_title("Elige la portada").add_filter("Imágenes", &["png", "jpg", "jpeg", "webp"]);
-        self.ask(dialog, false, move |app, p| {
+        const PICTURES: &[&str] = &["png", "jpg", "jpeg", "webp"];
+        self.open(Browse::new("Elige la portada", Want::Files(PICTURES), move |app, p| {
             let r = app.store.set_cover(&id, &p);
             app.check(r);
-            app.shelf.refresh(&app.store);
-        });
+            app.library_changed();
+        }));
     }
 
     // ---- Links and the window ----
@@ -313,8 +328,7 @@ impl App {
             self.fail("Sal del juego o de la sala para abrir el enlace de sala");
             return;
         }
-        self.panel = Panel::Join { code: link, invited: true };
-        ui::focus_first(&self.ctx);
+        self.ask_link(link);
     }
 
     pub fn show_window(&self) {
@@ -331,27 +345,34 @@ impl App {
         }
     }
 
-    /// Whether the interface moves by focus rather than through the shelf.
-    fn by_focus(&self) -> bool {
-        !matches!(self.panel, Panel::None) || self.room.open() || self.shelf.searching
+    // ---- Screens ----
+
+    /// Opens a screen over the one there is.
+    pub fn open(&mut self, page: impl Page + 'static) {
+        self.pages.push(Box::new(page));
+        self.turn(Sound::Ok);
     }
 
-    pub fn close_panel(&mut self) {
-        self.panel = Panel::None;
-        self.sound(Sound::Back);
+    /// The screen changes for another.
+    pub fn turn(&mut self, s: Sound) {
+        self.turned = Instant::now();
+        self.sound(s);
     }
 
     pub fn open_settings(&mut self, section: ui::settings::Section) {
         self.look();
-        self.panel = Panel::Settings(ui::settings::State::new(section));
-        ui::focus_first(&self.ctx);
-        self.sound(Sound::Ok);
+        self.open(ui::settings::Settings::new(section));
+    }
+
+    /// Whether the keyboard writes instead of moving around.
+    fn writing(&self) -> bool {
+        self.running.is_none() && !self.launching && !self.room.open() && self.pages.last().is_some_and(|p| p.writing())
     }
 }
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
-        self.input.collect(raw, self.by_focus(), ui::was_editing(&self.ctx));
+        self.input.collect(raw, self.writing());
         self.glyphs = self.input.glyphs(self.store.settings().buttons);
     }
 
@@ -367,6 +388,8 @@ impl eframe::App for App {
         if self.ctx.input(|i| i.key_pressed(egui::Key::F11)) {
             self.change_settings(|s| s.fullscreen = !s.fullscreen);
         }
+        // The desktop may go dark meanwhile.
+        self.apply_settings();
         ui::show(self, root);
     }
 
@@ -377,13 +400,5 @@ impl eframe::App for App {
 
     fn persist_egui_memory(&self) -> bool {
         false
-    }
-}
-
-impl App {
-    /// Whether the player pressed Back on a gamepad or a keyboard, where the
-    /// interface moves by focus. Leaving a text field comes first.
-    pub fn back(&mut self) -> bool {
-        self.input.take(Act::Back) || (!ui::was_editing(&self.ctx) && self.ctx.input(|i| i.key_pressed(egui::Key::Escape)))
     }
 }

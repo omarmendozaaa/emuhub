@@ -20,8 +20,6 @@ pub struct Game {
     pub serial: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub backdrop: Option<PathBuf>,
     /// Changes whenever the cover does, so the interface loads it again.
     pub cover_rev: i64,
     pub favorite: bool,
@@ -61,7 +59,9 @@ pub enum Buttons {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
+    /// Whatever the system uses.
     #[default]
+    Auto,
     Night,
     Day,
 }
@@ -242,7 +242,6 @@ impl Store {
                 let kept = o.cover.as_ref().is_some_and(|c| c.starts_with(&self.dir) && c.is_file());
                 g = Game {
                     cover: if kept || g.cover.is_none() { o.cover.filter(|c| c.is_file()) } else { g.cover },
-                    backdrop: g.backdrop.or(o.backdrop),
                     title: g.title,
                     file_name: g.file_name,
                     path: g.path,

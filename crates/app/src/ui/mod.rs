@@ -1,146 +1,210 @@
-//! The interface. This module has the controls every screen is made of.
+//! The interface. Every screen has the same bones: who is connected and the
+//! time, a name in large, what can be chosen, and what each button does.
+//! Everything moves by [`Act`]s, so a gamepad reaches all of it.
 
-pub mod library;
-mod emulators;
+pub mod browse;
+pub mod collection;
+mod draw;
+pub mod emulators;
+pub mod game;
+pub mod home;
 pub mod human;
-mod rooms;
+pub mod list;
+pub mod rooms;
+pub mod search;
 pub mod settings;
+mod strip;
+pub mod write;
 
-use crate::{app::{App, Panel}, glyphs::{self, Glyphs}, input::Act, room::Room, sound::Sound, theme::{self, Palette, pal}};
-use eframe::egui::{self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, EventFilter, FontId, Frame, Galley, Id, LayerId, Layout, Margin, Mesh, Order, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, Role, pos2, text::{LayoutJob, TextWrapping}, vec2};
+use crate::{app::App, glyphs, input::Act, room::Room, sound::Sound, theme::{self, pal}};
+use draw::*;
+use eframe::egui::{self, Align2, Color32, Context, CursorIcon, FontId, Galley, Id, LayerId, Order, Painter, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, text::{LayoutJob, TextWrapping}, vec2};
+use emuhub_core::Game;
+use list::{Did, Head, List, Row, Tile, sheet};
 use std::{sync::Arc, time::Duration};
 
-pub fn show(app: &mut App, ui: &mut Ui) {
-    fit(&app.ctx);
-    watch_focus(&app.ctx);
-    if app.running.is_some() || matches!(app.room, Room::Guest(_)) {
-        rooms::busy(app, ui);
-    } else if matches!(app.panel, Panel::Settings(_)) {
-        settings::show(app, ui);
-    } else {
-        library::show(app, ui);
-        rooms::panels(app);
+/// A screen over the first one.
+pub trait Page {
+    /// Draws it and does what the player asks. Returns whether it stays.
+    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool;
+
+    /// Whether the keyboard writes in it.
+    fn writing(&self) -> bool {
+        false
     }
-    toasts(app);
-    let editing = app.ctx.text_edit_focused();
-    app.ctx.data_mut(|d| d.insert_temp(Id::unique("editing"), editing));
 }
 
-/// Whether a text field had the keyboard when this frame started.
-pub fn was_editing(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp(Id::unique("editing"))).unwrap_or(false)
+pub fn show(app: &mut App, root: &mut Ui) {
+    fit(&app.ctx);
+    let screen = root.max_rect();
+    root.painter().rect_filled(screen, 0.0, pal(root.ctx()).bg);
+    top_bar(app, root);
+    // What is new comes in softly.
+    let t = (app.turned.elapsed().as_secs_f32() / 0.16).min(1.0);
+    if t < 1.0 {
+        app.ctx.request_repaint();
+    }
+    let mut ui = root.new_child(UiBuilder::new().max_rect(screen));
+    ui.set_opacity(t);
+    let ui = &mut ui;
+    if app.launching {
+        home::launching(app, ui);
+    } else if app.running.is_some() || matches!(app.room, Room::Guest(_)) {
+        rooms::busy(app, ui);
+    } else if matches!(app.room, Room::Host(_)) {
+        rooms::host(app, ui);
+    } else if let Some(mut page) = app.pages.pop() {
+        // Out of the pile while it is on screen, so that it can change it.
+        let depth = app.pages.len();
+        if page.show(app, ui) {
+            if app.pages.len() >= depth {
+                app.pages.insert(depth, page);
+            }
+        } else if app.pages.len() == depth {
+            app.turn(Sound::Back);
+        }
+    } else {
+        home::show(app, ui);
+    }
+    toasts(app);
+    if app.input.hidden {
+        app.ctx.set_cursor_icon(CursorIcon::None);
+    }
 }
 
 /// Grows with the window: a television is looked at from the sofa.
 fn fit(ctx: &Context) {
     let zoom = ctx.zoom_factor();
     let size = ctx.viewport_rect().size() * zoom;
-    let r = (size.x / 1440.0).min(size.y / 860.0);
-    let want = if r > 1.0 { 1.0 + (r - 1.0) * 0.7 } else { r.max(0.86) };
+    let r = (size.x / 1440.0).min(size.y / 900.0);
+    let want = if r > 1.0 { 1.0 + (r - 1.0) * 0.8 } else { r.max(0.8) };
     let want = (want * 20.0).round() / 20.0;
     if (want - zoom).abs() > 0.01 {
         ctx.set_zoom_factor(want);
     }
 }
 
-// ---- Focus ----
-
-/// Gives the focus to the first control drawn next, so a gamepad has where
-/// to start.
-pub fn focus_first(ctx: &Context) {
-    ctx.data_mut(|d| d.insert_temp(Id::unique("focus-first"), true));
+/// The parts of the window.
+struct Spots {
+    top: Rect,
+    middle: Rect,
+    bottom: Rect,
 }
 
-/// Shows where the focus is only to who moves with it.
-fn watch_focus(ctx: &Context) {
-    let id = Id::unique("ring");
-    let (keys, mouse) = ctx.input(|i| (i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })), i.pointer.any_pressed()));
-    if keys || mouse {
-        ctx.data_mut(|d| d.insert_temp(id, keys && !mouse));
-    }
-    // An arrow with the focus nowhere brings it back.
-    let arrows = [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::ArrowLeft, egui::Key::ArrowRight];
-    if ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| arrows.iter().any(|k| i.key_pressed(*k))) {
-        focus_first(ctx);
+fn spots(ui: &Ui) -> Spots {
+    let s = ui.max_rect();
+    let side = if s.width() < 1000.0 { 32.0 } else { 64.0 };
+    let (top, bottom) = if s.height() < 640.0 { (52.0, 50.0) } else { (92.0, 68.0) };
+    let inner = s.shrink2(vec2(side, 0.0));
+    Spots {
+        top: Rect::from_min_max(inner.min, pos2(inner.right(), s.top() + top)),
+        middle: Rect::from_min_max(pos2(inner.left(), s.top() + top), pos2(inner.right(), s.bottom() - bottom)),
+        bottom: Rect::from_min_max(pos2(inner.left(), s.bottom() - bottom), inner.max),
     }
 }
 
-/// Whether the player moves with a gamepad or the keyboard, not the mouse.
-fn by_keys(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp(Id::unique("ring"))).unwrap_or(true)
-}
-
-/// Whether a control stands out: it has the focus, or the mouse is on it.
-fn hot(ui: &Ui, r: &Response) -> bool {
-    if by_keys(ui.ctx()) { r.has_focus() } else { r.hovered() }
-}
-
-/// Draws something that is not where to start from.
-fn not_first<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let id = Id::unique("focus-first");
-    let first: Option<bool> = ui.data_mut(|d| d.remove_temp(id));
-    let r = add(ui);
-    if let Some(f) = first {
-        ui.data_mut(|d| d.insert_temp(id, f));
+/// The gamepads there are, and the time: a game hides the desktop's.
+fn top_bar(app: &App, ui: &mut Ui) {
+    let p = pal(ui.ctx());
+    let r = spots(ui).top;
+    let y = r.center().y + if r.height() > 60.0 { 4.0 } else { 0.0 };
+    let mut x = r.left();
+    for n in 1..=app.input.pads().min(4) {
+        icon(ui.painter(), pos2(x + 13.0, y), 26.0, Icon::Pad, p.muted, 1.6);
+        let g = lines(ui.painter(), &format!("J{n}"), theme::medium(15.0), p.muted, 60.0, 1);
+        x += 34.0;
+        ui.painter().galley(pos2(x, y - g.size().y / 2.0), g.clone(), p.muted);
+        x += g.size().x + 20.0;
     }
-    r
+    let (h, m) = local_time();
+    ui.painter().text(pos2(r.right(), y), Align2::RIGHT_CENTER, format!("{h}:{m:02}"), theme::strong(20.0), p.text);
+    ui.ctx().request_repaint_after(Duration::from_secs(20));
 }
 
-/// What every control does: takes the first focus, stays in view and shows
-/// that it has the focus.
-fn control(ui: &Ui, r: &Response, radius: f32) {
-    let first = ui.data_mut(|d| d.get_temp::<bool>(Id::unique("focus-first")) == Some(true) && ui.is_enabled() && {
-        d.remove::<bool>(Id::unique("focus-first"));
-        true
-    });
-    if first {
-        r.request_focus();
-    }
-    if r.has_focus() && by_keys(ui.ctx()) {
-        let p = ui.painter().with_clip_rect(ui.clip_rect().expand(6.0));
-        p.rect_stroke(r.rect.expand(3.0), radius + 3.0, Stroke::new(2.5, pal(ui.ctx()).text), StrokeKind::Middle);
-        let seen = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(Id::unique("seen"), r.id), r.id));
-        if seen != r.id {
-            ui.scroll_to_rect(r.rect.expand(70.0), None);
+#[cfg(unix)]
+fn local_time() -> (u16, u16) {
+    let now = emuhub_core::store::now() as libc::time_t;
+    // SAFETY: `tm` is plain data that localtime_r fills in.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        tm
+    };
+    (tm.tm_hour as u16, tm.tm_min as u16)
+}
+
+#[cfg(windows)]
+fn local_time() -> (u16, u16) {
+    // SAFETY: `t` is plain data that GetLocalTime fills in.
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        t
+    };
+    (t.wHour, t.wMinute)
+}
+
+/// What each button does, on the right, and something about what is chosen,
+/// on the left. The hints can be clicked too.
+fn footer(app: &mut App, ui: &mut Ui, list: &[(Act, &str)], note: &str) {
+    let p = pal(ui.ctx());
+    let r = spots(ui).bottom;
+    ui.painter().hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0, p.line));
+    let y = r.center().y;
+    let mut x = r.right();
+    let glyphs = app.glyphs;
+    for (act, text) in list.iter().rev() {
+        let g = lines(ui.painter(), text, theme::medium(16.0), p.text, 300.0, 1);
+        let w = glyphs::width(ui.painter(), glyphs, *act);
+        x -= w + 10.0 + g.size().x;
+        let spot = Rect::from_min_max(pos2(x - 8.0, y - 20.0), pos2(x + w + 18.0 + g.size().x, y + 20.0));
+        let resp = press(ui, spot, ("hint", *text), text);
+        if resp.hovered() {
+            ui.painter().rect_filled(spot, 14.0, p.soft);
         }
+        glyphs::draw(ui.painter(), pos2(x, y), glyphs, *act, p.text);
+        ui.painter().galley(pos2(x + w + 10.0, y - g.size().y / 2.0), g, p.text);
+        if resp.clicked() {
+            app.input.later.push(*act);
+            app.ctx.request_repaint();
+        }
+        x -= 34.0;
+    }
+    let room = x - r.left();
+    if !note.is_empty() && room > 120.0 {
+        let rows = if r.height() > 60.0 { 2 } else { 1 };
+        let g = lines(ui.painter(), &capital(note), theme::text(15.0), p.muted, room.min(860.0), rows);
+        ui.painter().galley(pos2(r.left(), y - g.size().y / 2.0), g, p.muted);
     }
 }
 
-// ---- Text ----
+/// A name in large with something about it below. Returns where it ends.
+fn title(ui: &Ui, at: Pos2, width: f32, name: &str, about: &str) -> f32 {
+    let p = pal(ui.ctx());
+    let mut y = at.y;
+    let g = lines(ui.painter(), name, theme::strong(34.0), p.text, width, 1);
+    ui.painter().galley(pos2(at.x, y), g.clone(), p.text);
+    y += g.size().y + 5.0;
+    if !about.is_empty() {
+        let g = lines(ui.painter(), &capital(about), theme::text(17.0), p.muted, width.min(900.0), 4);
+        ui.painter().galley(pos2(at.x, y), g.clone(), p.muted);
+        y += g.size().y;
+    }
+    y
+}
+
+/// Something that can be clicked, with its name for who does not see it.
+fn press(ui: &Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, name: &str) -> Response {
+    let resp = ui.interact(r.intersect(ui.clip_rect()), Id::unique(id), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
 
 /// Lays text out in as many lines as given, ending in "…" when it is longer.
 pub fn lines(p: &Painter, text: &str, font: FontId, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
     let mut job = LayoutJob::simple(text.into(), font, color, width);
-    job.wrap = TextWrapping { max_width: width, max_rows: rows, break_anywhere: false, ..Default::default() };
+    job.wrap = TextWrapping { max_width: width, max_rows: rows, break_anywhere: rows == 1, ..Default::default() };
     p.layout_job(job)
-}
-
-/// The largest text of these sizes that fits.
-fn fitted(p: &Painter, text: &str, sizes: &[f32], color: Color32, width: f32, rows: usize) -> Arc<Galley> {
-    let mut best = None;
-    for s in sizes {
-        let g = lines(p, text, theme::title(*s), color, width, rows);
-        let fits = !g.elided;
-        best = Some(g);
-        if fits {
-            break;
-        }
-    }
-    best.unwrap()
-}
-
-fn paragraph(ui: &mut Ui, text: impl Into<String>, size: f32, color: Color32) {
-    ui.add(egui::Label::new(egui::RichText::new(text).font(theme::text(size)).color(color)).wrap());
-}
-
-fn muted(ui: &mut Ui, text: impl Into<String>) {
-    let c = pal(ui.ctx()).muted;
-    paragraph(ui, text, 14.0, c);
-}
-
-fn heading(ui: &mut Ui, text: impl Into<String>, size: f32) {
-    let c = pal(ui.ctx()).text;
-    ui.add(egui::Label::new(egui::RichText::new(text).font(theme::heading(size)).color(c)).wrap());
 }
 
 /// With its first letter in capitals: errors come without.
@@ -149,315 +213,47 @@ pub fn capital(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// Something that is fine, needs attention or is wrong, told by its shape as
-/// well as its colour.
-#[derive(Clone, Copy, PartialEq)]
-enum Mark {
-    Ok,
-    Warn,
-    Bad,
-    Idle,
+/// Without accents nor capitals, for searching and ordering.
+pub fn plain(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ō' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' | 'ū' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
 }
 
-fn state_color(p: &Palette, s: Mark) -> Color32 {
-    match s {
-        Mark::Ok => p.ok,
-        Mark::Warn => p.warn,
-        Mark::Bad => p.bad,
-        Mark::Idle => p.muted,
-    }
+/// What a console is called.
+fn console_name(id: &str) -> &str {
+    emuhub_core::console(id).map_or(id, |c| c.name)
 }
 
-fn state_mark(p: &Painter, c: Pos2, s: Mark, color: Color32) {
-    let line = Stroke::new(2.0, color);
-    match s {
-        Mark::Ok => drop(p.line(vec![c + vec2(-4.5, 0.5), c + vec2(-1.2, 3.8), c + vec2(5.0, -3.8)], line)),
-        Mark::Warn => {
-            p.line_segment([c + vec2(0.0, -5.0), c + vec2(0.0, 1.0)], line);
-            p.circle_filled(c + vec2(0.0, 4.6), 1.4, color);
-        }
-        Mark::Bad => {
-            p.line_segment([c + vec2(-3.8, -3.8), c + vec2(3.8, 3.8)], line);
-            p.line_segment([c + vec2(-3.8, 3.8), c + vec2(3.8, -3.8)], line);
-        }
-        Mark::Idle => drop(p.circle_stroke(c, 3.5, line)),
-    }
-}
-
-fn status(ui: &mut Ui, s: Mark, text: impl Into<String>) {
-    let text = capital(&text.into());
-    let color = state_color(&pal(ui.ctx()), s);
-    ui.horizontal_top(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(16.0, 19.0), Sense::hover());
-        state_mark(ui.painter(), r.center(), s, color);
-        ui.spacing_mut().item_spacing.x = 4.0;
-        paragraph(ui, text, 14.0, color);
-    });
-}
-
-// ---- Controls ----
-
-#[derive(Clone, Copy, PartialEq)]
-enum Look {
-    Primary,
-    Normal,
-    /// Only text until pointed at.
-    Quiet,
-    Danger,
-}
-
-/// A button. `act` shows which button of the gamepad does the same.
-fn button_with(ui: &mut Ui, text: &str, look: Look, act: Option<(Glyphs, Act)>) -> Response {
-    let p = pal(ui.ctx());
-    let galley = ui.painter().layout_no_wrap(text.into(), theme::strong(15.0), p.text);
-    let glyph = act.map_or(0.0, |(g, a)| glyphs::width(ui.painter(), g, a) + 9.0);
-    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 32.0 + glyph, 38.0), Sense::click());
-    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
-    let t = ui.ctx().animate_bool_with_time(r.id.with("hover"), hot(ui, &r), 0.1);
-    let (fill, ink) = match look {
-        Look::Primary => (theme::mix(p.accent, p.text, t * 0.15), p.on_accent),
-        Look::Normal => (theme::mix(p.raised, p.text, t * 0.12), p.text),
-        Look::Quiet => (p.raised.gamma_multiply(t), p.text),
-        Look::Danger => (theme::mix(p.raised, p.bad, t * 0.25), p.bad),
+/// A game's console and when it was last played.
+fn about(g: &Game) -> String {
+    let when = match g.last_played {
+        0 => "Sin estrenar".into(),
+        t => format!("Jugado {}", human::ago(t, emuhub_core::store::now())),
     };
-    if ui.is_rect_visible(rect) {
-        let push = if r.is_pointer_button_down_on() { vec2(0.0, 1.0) } else { Vec2::ZERO };
-        ui.painter().rect_filled(rect.translate(push), 7.0, fill);
-        let x = rect.left() + 16.0;
-        if let Some((g, a)) = act {
-            glyphs::draw(ui.painter(), pos2(x, rect.center().y) + push, g, a, ink);
-        }
-        ui.painter().galley_with_override_text_color(pos2(x + glyph, rect.center().y - galley.size().y / 2.0) + push, galley, ink);
+    format!("{} · {when}{}", console_name(&g.console), if g.favorite { " · Favorito" } else { "" })
+}
+
+/// Goes `by` the way to its place, whatever the speed of the screen. Returns
+/// whether it is still moving.
+fn glide(ctx: &Context, value: &mut f32, to: f32, close: f32) {
+    let dt = ctx.input(|i| i.stable_dt).min(0.05);
+    *value += (to - *value) * (1.0 - (-dt * 15.0).exp());
+    if (to - *value).abs() < close {
+        *value = to;
+    } else {
+        ctx.request_repaint();
     }
-    control(ui, &r, 7.0);
-    r.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-fn button(ui: &mut Ui, text: &str, look: Look) -> bool {
-    button_with(ui, text, look, None).clicked()
-}
-
-/// Yes or no, with what it means. Returns whether it changed.
-fn toggle(ui: &mut Ui, on: &mut bool, label: &str, help: &str) -> bool {
-    let p = pal(ui.ctx());
-    let w = ui.available_width();
-    let title = lines(ui.painter(), label, theme::strong(15.0), p.text, w - 70.0, 3);
-    let help = lines(ui.painter(), help, theme::text(14.0), p.muted, w - 70.0, 6);
-    let help_h = if help.is_empty() { 0.0 } else { help.size().y + 2.0 };
-    let (rect, mut r) = ui.allocate_exact_size(vec2(w, title.size().y + help_h + 12.0), Sense::click());
-    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *on, label));
-    if r.clicked() {
-        *on = !*on;
-        r.mark_changed();
-    }
-    let t = ui.ctx().animate_bool_with_time(r.id, *on, 0.12);
-    let pnt = ui.painter();
-    pnt.galley(rect.min + vec2(0.0, 6.0), title.clone(), p.text);
-    pnt.galley(rect.min + vec2(0.0, 8.0 + title.size().y), help, p.muted);
-    let sw = Rect::from_min_size(pos2(rect.right() - 48.0, rect.top() + 5.0), vec2(44.0, 24.0));
-    pnt.rect_filled(sw, 12.0, theme::mix(p.line, p.accent, t));
-    let knob = pos2(egui::lerp(sw.left() + 12.0..=sw.right() - 12.0, t), sw.center().y);
-    pnt.circle_filled(knob, 8.5, theme::mix(p.text, p.on_accent, t));
-    control(ui, &r, 5.0);
-    r.on_hover_cursor(CursorIcon::PointingHand).changed()
-}
-
-/// One of a few options, side by side. Returns whether it changed.
-fn choice<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
-    let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        for (v, text) in options {
-            let on = v == value;
-            if chip(ui, text, on).clicked() && !on {
-                *value = v.clone();
-                changed = true;
-            }
-        }
-    });
-    changed
-}
-
-/// An option that is on or off.
-fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
-    let p = pal(ui.ctx());
-    let galley = ui.painter().layout_no_wrap(text.into(), theme::strong(14.0), p.text);
-    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 32.0), Sense::click());
-    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), on, text));
-    let t = ui.ctx().animate_bool_with_time(r.id.with("hover"), hot(ui, &r), 0.1);
-    let (fill, ink) = if on { (p.text, p.bg) } else { (theme::mix(p.raised, p.text, t * 0.12), p.text) };
-    ui.painter().rect_filled(rect, 6.0, fill);
-    ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, ink);
-    control(ui, &r, 6.0);
-    r.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-/// A line of text the user writes. Returns whether they finished changing it.
-fn field(ui: &mut Ui, id: &str, value: &mut String, hint: &str, width: f32) -> Response {
-    let p = pal(ui.ctx());
-    let edit = TextEdit::singleline(value)
-        .id_salt(id)
-        .hint_text(egui::RichText::new(hint).color(p.muted))
-        .font(theme::text(15.0))
-        .desired_width(width)
-        // Up and down leave the field, which a gamepad could not otherwise.
-        .event_filter(EventFilter { horizontal_arrows: true, vertical_arrows: false, tab: false, escape: false })
-        .frame(Frame::new().fill(p.bg).stroke(Stroke::new(1.0, p.line)).corner_radius(7).inner_margin(Margin::symmetric(12, 9)));
-    // Not where to start: a gamepad has little to write with.
-    not_first(ui, |ui| {
-        let r = ui.add(edit);
-        control(ui, &r, 7.0);
-        r
-    })
-}
-
-fn label(ui: &mut Ui, text: &str) {
-    let c = pal(ui.ctx()).text;
-    ui.label(egui::RichText::new(text).font(theme::strong(15.0)).color(c));
-}
-
-/// A group of related controls.
-fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let p = pal(ui.ctx());
-    let r = Frame::new().fill(p.panel).corner_radius(10).inner_margin(Margin::same(20)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui)
-    });
-    ui.add_space(6.0);
-    r.inner
-}
-
-fn divider(ui: &mut Ui) {
-    let p = pal(ui.ctx());
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, p.line.gamma_multiply(0.7)));
-}
-
-/// A row that opens something: a title, a detail and how it is doing.
-fn entry(ui: &mut Ui, title: &str, detail: &str, badge: Option<(Mark, &str)>, tint: Color32) -> Response {
-    let p = pal(ui.ctx());
-    let w = ui.available_width();
-    let (rect, r) = ui.allocate_exact_size(vec2(w, 62.0), Sense::click());
-    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("{title}. {detail}")));
-    let t = ui.ctx().animate_bool_with_time(r.id, hot(ui, &r), 0.1);
-    let pnt = ui.painter();
-    pnt.rect_filled(rect, 9.0, theme::mix(p.panel, p.raised, t));
-    pnt.rect_filled(Rect::from_min_size(rect.min + vec2(12.0, 14.0), vec2(4.0, 34.0)), 2.0, tint);
-    let mut right = rect.right() - 18.0;
-    pnt.line(vec![pos2(right - 5.0, rect.center().y - 5.0), pos2(right, rect.center().y), pos2(right - 5.0, rect.center().y + 5.0)], Stroke::new(1.8, p.muted));
-    right -= 22.0;
-    if let Some((s, text)) = badge {
-        let color = state_color(&p, s);
-        let g = lines(pnt, text, theme::text(14.0), color, w * 0.42, 1);
-        right -= g.size().x;
-        pnt.galley(pos2(right, rect.center().y - g.size().y / 2.0), g, color);
-        right -= 14.0;
-        state_mark(pnt, pos2(right, rect.center().y), s, color);
-        right -= 14.0;
-    }
-    let (x, w) = (rect.left() + 28.0, right - rect.left() - 28.0);
-    let (a, b) = (lines(pnt, title, theme::strong(16.0), p.text, w, 1), lines(pnt, detail, theme::text(13.5), p.muted, w, 1));
-    let y = if b.is_empty() { rect.center().y - a.size().y / 2.0 } else { rect.top() + 11.0 };
-    pnt.galley(pos2(x, y), a, p.text);
-    pnt.galley(pos2(x, rect.top() + 33.0), b, p.muted);
-    control(ui, &r, 9.0);
-    r.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-/// The hints at the bottom. Each one can be clicked too.
-fn hints(app: &mut App, ui: &mut Ui, at: Pos2, list: &[(Act, &str)]) -> f32 {
-    let p = pal(ui.ctx());
-    let mut x = at.x;
-    for (act, text) in list {
-        let g = ui.painter().layout_no_wrap(text.to_string(), theme::text(14.0), p.text);
-        let w = glyphs::width(ui.painter(), app.glyphs, *act);
-        let r = Rect::from_min_size(pos2(x, at.y - 15.0), vec2(w + 8.0 + g.size().x, 30.0));
-        let resp = ui.interact(r, ui.scope_id().with(("hint", *text)), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
-        let ink = if resp.hovered() { p.text } else { theme::mix(p.muted, p.text, 0.45) };
-        glyphs::draw(ui.painter(), pos2(x, at.y), app.glyphs, *act, ink);
-        ui.painter().galley_with_override_text_color(pos2(x + w + 8.0, at.y - g.size().y / 2.0), g, ink);
-        if resp.clicked() {
-            app.input.acts.push(*act);
-            app.ctx.request_repaint();
-        }
-        x = r.right() + 24.0;
-    }
-    x
-}
-
-// ---- Drawings ----
-
-/// A vertical or horizontal fade between two colours.
-fn fade(p: &Painter, r: Rect, from: Color32, to: Color32, vertical: bool) {
-    let mut m = Mesh::default();
-    let (tr, bl) = if vertical { (from, to) } else { (to, from) };
-    for (pos, c) in [(r.left_top(), from), (r.right_top(), tr), (r.left_bottom(), bl), (r.right_bottom(), to)] {
-        m.colored_vertex(pos, c);
-    }
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(2, 1, 3);
-    p.add(Shape::mesh(m));
-}
-
-fn star(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let mut m = Mesh::default();
-    m.colored_vertex(c, color);
-    for i in 0..10u32 {
-        let a = std::f32::consts::PI * (i as f32 / 5.0 - 0.5);
-        let r = if i % 2 == 0 { size } else { size * 0.45 };
-        m.colored_vertex(c + vec2(a.cos(), a.sin()) * r, color);
-        m.add_triangle(0, i + 1, (i + 1) % 10 + 1);
-    }
-    p.add(Shape::mesh(m));
-}
-
-#[derive(Clone, Copy)]
-enum Icon {
-    Search,
-    Settings,
-}
-
-fn icon_button(ui: &mut Ui, at: Pos2, icon: Icon, name: &str) -> bool {
-    let p = pal(ui.ctx());
-    let rect = Rect::from_center_size(at, vec2(40.0, 40.0));
-    let r = ui.interact(rect, ui.scope_id().with(name), Sense::CLICK);
-    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-    if r.hovered() {
-        ui.painter().rect_filled(rect, 8.0, p.text.gamma_multiply(0.14));
-    }
-    let line = Stroke::new(2.0, p.text);
-    let pnt = ui.painter();
-    match icon {
-        Icon::Search => {
-            pnt.circle_stroke(at + vec2(-1.5, -1.5), 6.5, line);
-            pnt.line_segment([at + vec2(3.4, 3.4), at + vec2(8.5, 8.5)], Stroke::new(2.6, p.text));
-        }
-        Icon::Settings => {
-            // Sliders: easier to tell apart than a gear at this size.
-            for (y, x) in [(-6.0, 3.0), (0.0, -4.0), (6.0, 1.0)] {
-                pnt.line_segment([at + vec2(-9.0, y), at + vec2(9.0, y)], Stroke::new(1.8, p.text));
-                pnt.circle_filled(at + vec2(x, y), 3.2, p.text);
-            }
-        }
-    }
-    r.on_hover_text(name).on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-
-// ---- Windows and notices ----
-
-/// Something to answer before going on. Returns whether it was dismissed.
-fn dialog(app: &mut App, id: &str, width: f32, add: impl FnOnce(&mut App, &mut Ui)) -> bool {
-    let p = pal(&app.ctx);
-    let screen = app.ctx.content_rect();
-    let ctx = app.ctx.clone();
-    let r = egui::Modal::new(Id::unique(("dialog", id)))
-        .backdrop_color(if p.dark { Color32::from_black_alpha(170) } else { Color32::from_black_alpha(110) })
-        .frame(Frame::new().fill(p.panel).corner_radius(14).inner_margin(Margin::same(28)))
-        .show(&ctx, |ui| {
-            ui.set_width(width.min(screen.width() - 90.0));
-            egui::ScrollArea::vertical().max_height(screen.height() - 110.0).min_scrolled_height(screen.height() - 110.0).show(ui, |ui| add(app, ui));
-        });
-    app.back() || r.backdrop_response.clicked()
 }
 
 fn toasts(app: &mut App) {
@@ -468,21 +264,21 @@ fn toasts(app: &mut App) {
     let p = pal(&ctx);
     let pnt = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("toasts")));
     let screen = ctx.content_rect();
-    let mut y = screen.top() + 84.0;
+    let mut y = screen.top() + 24.0;
     let mut closed = None;
-    for (i, t) in app.toasts.iter().enumerate() {
+    // The last two: more would cover the title.
+    let old = app.toasts.len().saturating_sub(2);
+    for (i, t) in app.toasts.iter().enumerate().skip(old) {
         let (age, life) = (t.from.elapsed().as_secs_f32(), t.life().as_secs_f32());
         let a = (age / 0.18).min((life - age) / 0.25).clamp(0.0, 1.0);
-        let g = lines(&pnt, &t.text, theme::text(15.0), p.text, 420.0_f32.min(screen.width() - 90.0), 8);
-        let size = g.size() + vec2(54.0, 26.0);
-        let r = Rect::from_min_size(pos2(screen.right() - 24.0 - size.x + (1.0 - a) * 20.0, y), size);
+        let g = lines(&pnt, &t.text, theme::medium(16.0), p.text, 520.0_f32.min(screen.width() - 120.0), 8);
+        let size = g.size() + vec2(66.0, 34.0);
+        let r = Rect::from_min_size(pos2(screen.center().x - size.x / 2.0, y - (1.0 - a) * 16.0), size);
         let mut pnt = pnt.clone();
         pnt.set_opacity(a);
-        pnt.add(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(r, 9.0));
-        pnt.rect_filled(r, 9.0, p.raised);
-        let s = if t.bad { Mark::Bad } else { Mark::Ok };
-        state_mark(&pnt, pos2(r.left() + 21.0, r.top() + 22.0), s, state_color(&p, s));
-        pnt.galley(r.min + vec2(38.0, 13.0), g, p.text);
+        floating(&pnt, r, 26.0);
+        verdict(&pnt, pos2(r.left() + 28.0, r.top() + 27.0), !t.bad, if t.bad { p.bad } else { p.ok });
+        pnt.galley(r.min + vec2(46.0, 17.0), g, p.text);
         if ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|x| r.contains(x))) {
             closed = Some(i);
         }
@@ -494,19 +290,6 @@ fn toasts(app: &mut App) {
     let moving = app.toasts.iter().any(|t| t.from.elapsed().as_secs_f32() < 0.2 || t.life().saturating_sub(t.from.elapsed()).as_secs_f32() < 0.3);
     ctx.request_repaint_after(Duration::from_millis(if moving { 0 } else { 200 }));
 }
-
-/// A part of the window with its own layout.
-fn area(ui: &mut Ui, r: Rect) -> Ui {
-    ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)))
-}
-
-/// Black or white over a picture.
-fn shade(p: &Palette, a: f32) -> Color32 {
-    p.bg.gamma_multiply(a)
-}
-
-const TOP: Align2 = Align2::LEFT_TOP;
-const ROUND: CornerRadius = CornerRadius::same(4);
 
 /// What plays when moving around.
 fn moved(app: &App) {

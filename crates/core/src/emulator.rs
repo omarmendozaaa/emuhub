@@ -140,6 +140,25 @@ impl Emulator {
         None
     }
 
+    /// Whether its games open in full screen, where EmuHub knows how.
+    pub fn fullscreen(&self) -> Option<bool> {
+        self.profile()?.fullscreen_arg().map(|f| catalog::has_arg(&self.args, f))
+    }
+
+    pub fn set_fullscreen(&mut self, on: bool) {
+        let Some((p, flag)) = self.profile().and_then(|p| Some((p, p.fullscreen_arg()?))) else { return };
+        if catalog::has_arg(&self.args, flag) == on {
+            return;
+        }
+        let without = |s: &str| format!(" {s} ").replacen(&format!(" {flag} "), " ", 1).trim().to_string();
+        self.args = match on {
+            false => without(&self.args),
+            // Back where it was: some emulators care about the order.
+            true if self.args == without(p.default_args()) => p.default_args().into(),
+            true => format!("{flag} {}", self.args),
+        };
+    }
+
     /// The folder its program is in.
     pub fn root(&self) -> PathBuf {
         match self.target.resolve() {
@@ -311,6 +330,24 @@ mod tests {
         assert!(e.problem(Some("gba")).unwrap().contains("GBA"));
         let i = e.command("snes", Path::new("/r/a.sfc")).unwrap();
         assert_eq!(i.args, ["-f", "-L", &core.to_string_lossy(), "/r/a.sfc"]);
+    }
+
+    #[test]
+    fn full_screen_comes_and_goes() {
+        for p in catalog::all().iter().filter(|p| p.fullscreen_arg().is_some()) {
+            let mut e = Emulator::from_profile(p, Target::default());
+            assert_eq!(e.fullscreen(), Some(true), "{}", p.id);
+            e.set_fullscreen(false);
+            assert!(e.fullscreen() == Some(false) && !e.args.contains("ull"), "{}: {}", p.id, e.args);
+            e.set_fullscreen(true);
+            assert_eq!(e.args, p.default_args());
+        }
+        let mut e = Emulator::from_profile(catalog::profile("mgba").unwrap(), Target::default());
+        e.args = "-foo \"a  b\" {rom}".into();
+        assert_eq!(e.fullscreen(), Some(false));
+        e.set_fullscreen(true);
+        assert_eq!(e.args, "-f -foo \"a  b\" {rom}");
+        assert_eq!(Emulator::custom("x").fullscreen(), None);
     }
 
     #[test]

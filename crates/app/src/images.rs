@@ -1,19 +1,13 @@
 //! Box art: read and shrunk away from the interface's thread, and kept only
 //! while it is in use.
 
-use eframe::egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureOptions, Vec2};
+use eframe::egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureOptions};
 use emuhub_core::Game;
 use image::{DynamicImage, imageops::FilterType};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Condvar, Mutex}, thread};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Kind {
-    Cover,
-    /// The cover, or the game's own art, blurred to fill the window.
-    Backdrop,
-}
-
-type Key = (PathBuf, i64, Kind);
+/// A picture and its revision: a new one may come under the same name.
+type Key = (PathBuf, i64);
 
 enum Slot {
     Loading,
@@ -30,6 +24,8 @@ struct Queue {
     wake: Condvar,
 }
 
+/// The largest a tile is drawn, in pixels, on most screens.
+const SIDE: u32 = 640;
 /// How many pictures stay ready.
 const KEEP: usize = 240;
 
@@ -54,7 +50,7 @@ impl Images {
                         }
                     };
                     drop(wanted);
-                    let image = load(&key.0, key.2).inspect_err(|e| log::info!("{}: {e}", key.0.display())).ok();
+                    let image = load(&key.0).inspect_err(|e| log::info!("{}: {e}", key.0.display())).ok();
                     q.done.lock().unwrap().push((key, image));
                     ctx.request_repaint();
                 }
@@ -84,9 +80,9 @@ impl Images {
         }
     }
 
-    fn get(&mut self, path: &Path, rev: i64, kind: Kind) -> Option<TextureHandle> {
+    pub fn get(&mut self, path: &Path, rev: i64) -> Option<TextureHandle> {
         let now = self.ctx.cumulative_frame_nr();
-        let key = (path.to_path_buf(), rev, kind);
+        let key = (path.to_path_buf(), rev);
         let slot = self.slots.entry(key.clone()).or_insert_with(|| {
             self.queue.wanted.lock().unwrap().push(key);
             self.queue.wake.notify_one();
@@ -100,42 +96,40 @@ impl Images {
     }
 
     pub fn cover(&mut self, g: &Game) -> Option<TextureHandle> {
-        self.get(g.cover.as_ref()?, g.cover_rev, Kind::Cover)
-    }
-
-    pub fn backdrop(&mut self, g: &Game) -> Option<TextureHandle> {
-        self.get(g.backdrop.as_ref().or(g.cover.as_ref())?, g.cover_rev, Kind::Backdrop)
+        self.get(g.cover.as_ref()?, g.cover_rev)
     }
 }
 
-fn load(path: &Path, kind: Kind) -> anyhow::Result<ColorImage> {
+fn load(path: &Path) -> anyhow::Result<ColorImage> {
     let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 << 20);
     reader.limits(limits);
     let img = reader.decode()?;
-    let img = match kind {
-        Kind::Cover if img.height() > 640 || img.width() > 900 => img.resize(900, 640, FilterType::CatmullRom),
-        Kind::Cover => img,
-        Kind::Backdrop => blurred(&img),
-    };
-    let rgba = img.into_rgba8();
+    let (w, h) = (img.width(), img.height());
+    // As small as its short side allows: tiles show that much of it.
+    let small = (SIDE as f32 / w.min(h) as f32).min(2048.0 / w.max(h) as f32);
+    let img = if small < 1.0 { img.resize((w as f32 * small).round() as u32, (h as f32 * small).round() as u32, FilterType::CatmullRom) } else { img };
+    let rgba = squared(img).into_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Ok(ColorImage::from_rgba_unmultiplied(size, &rgba))
 }
 
-/// A small, very soft version of a picture; the screen stretches it.
-fn blurred(img: &DynamicImage) -> DynamicImage {
-    let small = img.resize_to_fill(128, 80, FilterType::Triangle).into_rgb8();
-    DynamicImage::ImageRgb8(image::imageops::blur(&small, 9.0))
-}
-
-/// The part of a texture that fills an area without stretching.
-pub fn cover_uv(texture: Vec2, area: Vec2) -> eframe::egui::Rect {
-    use eframe::egui::{Rect, pos2, vec2};
-    let (t, a) = (texture.x / texture.y, area.x / area.y);
-    let size = if t > a { vec2(a / t, 1.0) } else { vec2(1.0, t / a) };
-    Rect::from_center_size(pos2(0.5, 0.5), size)
+/// A picture as the square its tile shows. Boxes have their title at the
+/// top, so tall ones lose their bottom; wide ones, whose title goes from side
+/// to side, are left whole on a blurred copy of themselves.
+fn squared(img: DynamicImage) -> DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    if w * 5 <= h * 6 {
+        let side = w.min(h);
+        return img.crop_imm((w - side) / 2, (h - side) / 10, side, side);
+    }
+    let soft = image::imageops::blur(&img.resize_to_fill(48, 48, FilterType::Triangle).into_rgb8(), 3.0);
+    let mut out = DynamicImage::ImageRgb8(soft).resize_exact(h.min(SIDE), h.min(SIDE), FilterType::CatmullRom).brighten(-18).into_rgba8();
+    let whole = img.resize(out.width(), out.height(), FilterType::CatmullRom);
+    let y = (out.height() - whole.height()) as i64 / 2;
+    image::imageops::overlay(&mut out, &whole, 0, y);
+    out.into()
 }
 
 #[cfg(test)]
@@ -146,11 +140,18 @@ mod tests {
     fn loads_pictures() {
         let d = std::env::temp_dir().join(format!("emuhub-img-{}.png", std::process::id()));
         image::RgbImage::from_pixel(1400, 2000, image::Rgb([200, 10, 10])).save(&d).unwrap();
-        assert_eq!(load(&d, Kind::Cover).unwrap().resolution(), [448, 640]);
-        let b = load(&d, Kind::Backdrop).unwrap();
-        assert_eq!((b.resolution(), b.pixels()[500].r()), ([128, 80], 200));
+        assert_eq!(load(&d).unwrap().resolution(), [640, 640]);
         std::fs::write(&d, "no").unwrap();
-        assert!(load(&d, Kind::Cover).is_err());
+        assert!(load(&d).is_err());
         std::fs::remove_file(d).unwrap();
+    }
+
+    #[test]
+    fn squares() {
+        let size = |w, h| {
+            let i = squared(DynamicImage::new_rgb8(w, h));
+            (i.width(), i.height())
+        };
+        assert_eq!([size(300, 420), size(420, 300), size(300, 300)], [(300, 300); 3]);
     }
 }

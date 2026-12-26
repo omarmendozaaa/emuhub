@@ -47,7 +47,7 @@ fn main() -> anyhow::Result<()> {
             .with_title("EmuHub")
             .with_app_id(APP_ID)
             .with_icon(icon)
-            .with_inner_size([1440.0, 860.0])
+            .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([640.0, 400.0])
             .with_fullscreen(store.settings().fullscreen),
         ..Default::default()

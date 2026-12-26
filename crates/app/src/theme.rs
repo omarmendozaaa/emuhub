@@ -1,11 +1,9 @@
 //! Colours, fonts and the look of the controls.
 //!
-//! EmuHub is a shelf of game boxes: the boxes bring the colour, so the
-//! interface around them stays quiet. By night it is dark like the back of a
-//! cabinet; by day it has the grey plastic of the consoles of the nineties.
+//! The covers bring the colour, so everything around them stays quiet: one
+//! grey, white panels and a single blue for where the player is.
 
-use eframe::egui::{Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Id, Margin, Stroke, Style, Visuals, vec2};
-use emuhub_core::store::Theme;
+use eframe::egui::{Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Id, Style, Visuals};
 use std::{path::Path, sync::Arc};
 
 const fn rgb(c: u32) -> Color32 {
@@ -17,71 +15,57 @@ const fn rgb(c: u32) -> Color32 {
 pub struct Palette {
     pub dark: bool,
     pub bg: Color32,
-    /// Cards and side panels.
+    /// What floats over the background, and the row the player is on.
     pub panel: Color32,
-    /// Controls on top of them.
-    pub raised: Color32,
+    /// Tiles without a picture and what is chosen but not in use.
+    pub soft: Color32,
     pub line: Color32,
     pub text: Color32,
     pub muted: Color32,
     pub accent: Color32,
-    pub on_accent: Color32,
     pub ok: Color32,
     pub warn: Color32,
     pub bad: Color32,
 }
 
-const NIGHT: Palette = Palette {
-    dark: true,
-    bg: rgb(0x131416),
-    panel: rgb(0x1c1e21),
-    raised: rgb(0x2a2d31),
-    line: rgb(0x3a3e43),
-    text: rgb(0xf3f1ec),
-    muted: rgb(0xa5a7a9),
-    accent: rgb(0xffb52e),
-    on_accent: rgb(0x1d1503),
-    ok: rgb(0x6fd08c),
-    warn: rgb(0xffc65c),
-    bad: rgb(0xff7b6b),
-};
-
 const DAY: Palette = Palette {
     dark: false,
-    bg: rgb(0xd8d6d0),
-    panel: rgb(0xe9e7e2),
-    raised: rgb(0xf7f6f3),
-    line: rgb(0xb9b6ad),
-    text: rgb(0x22211f),
-    muted: rgb(0x5d5b55),
-    accent: rgb(0xb3261e),
-    on_accent: rgb(0xffffff),
-    ok: rgb(0x1e7340),
+    bg: rgb(0xececee),
+    panel: rgb(0xffffff),
+    soft: rgb(0xdedee2),
+    line: rgb(0xd3d3d8),
+    text: rgb(0x1a1a1c),
+    muted: rgb(0x5c5c64),
+    accent: rgb(0x2f6bff),
+    ok: rgb(0x1d7a3e),
     warn: rgb(0x8a5300),
-    bad: rgb(0xb3261e),
+    bad: rgb(0xc22a2a),
 };
 
-impl Palette {
-    /// A console's own colour, made readable on this theme's background.
-    pub fn console(&self, c: [u8; 3]) -> Color32 {
-        let c = Color32::from_rgb(c[0], c[1], c[2]);
-        let (light, target) = (luminance(c), if self.dark { 0.42 } else { 0.13 });
-        match self.dark {
-            true if light < target => mix(c, Color32::WHITE, ((target - light) / (1.0 - light)).clamp(0.0, 0.7)),
-            false if light > target => mix(c, Color32::BLACK, (1.0 - target / light).clamp(0.0, 0.7) * 0.75),
-            _ => c,
-        }
-    }
+const NIGHT: Palette = Palette {
+    dark: true,
+    bg: rgb(0x1d1d1f),
+    panel: rgb(0x2b2b2e),
+    soft: rgb(0x3a3a3f),
+    line: rgb(0x3b3b40),
+    text: rgb(0xf4f4f5),
+    muted: rgb(0xa6a6ae),
+    accent: rgb(0x2f6bff),
+    ok: rgb(0x6fd592),
+    warn: rgb(0xf2c063),
+    bad: rgb(0xff8078),
+};
+
+/// A console's own colour, deep enough for white text.
+pub fn console(id: &str) -> Color32 {
+    let c = emuhub_core::console(id).map_or(rgb(0x4a4a52), |c| Color32::from_rgb(c.accent[0], c.accent[1], c.accent[2]));
+    let light = luminance(c);
+    mix(c, Color32::BLACK, (0.22 + (light - 0.12).max(0.0) * 1.3).min(0.6))
 }
 
 fn luminance(c: Color32) -> f32 {
     let l = |v: u8| (v as f32 / 255.0).powf(2.2);
     0.2126 * l(c.r()) + 0.7152 * l(c.g()) + 0.0722 * l(c.b())
-}
-
-/// Black or white, whichever reads better on a colour.
-pub fn on(c: Color32) -> Color32 {
-    if luminance(c) > 0.22 { rgb(0x151310) } else { Color32::WHITE }
 }
 
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -91,22 +75,16 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 
 /// The palette in use.
 pub fn pal(ctx: &Context) -> Palette {
-    ctx.data(|d| d.get_temp(Id::NULL)).unwrap_or(NIGHT)
+    ctx.data(|d| d.get_temp(Id::NULL)).unwrap_or(DAY)
 }
 
-/// Titles: wide and heavy, like the names on console boxes.
-pub fn title(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("title".into()))
-}
-
-/// Headings and tabs.
-pub fn heading(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("heading".into()))
-}
-
-/// Text that stands out: buttons and names.
+/// Names: of games, of what can be chosen.
 pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("strong".into()))
+}
+
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("medium".into()))
 }
 
 pub fn text(size: f32) -> FontId {
@@ -115,11 +93,10 @@ pub fn text(size: f32) -> FontId {
 
 pub fn install_fonts(ctx: &Context) {
     let mut f = FontDefinitions::empty();
-    let families: [(FontFamily, &str, &'static [u8]); 4] = [
-        (FontFamily::Name("title".into()), "title", include_bytes!("../assets/fonts/Archivo-Expanded-ExtraBold.ttf")),
-        (FontFamily::Name("heading".into()), "heading", include_bytes!("../assets/fonts/Archivo-Expanded-SemiBold.ttf")),
-        (FontFamily::Name("strong".into()), "strong", include_bytes!("../assets/fonts/InstrumentSans-SemiBold.ttf")),
-        (FontFamily::Proportional, "text", include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf")),
+    let families: [(FontFamily, &str, &'static [u8]); 3] = [
+        (FontFamily::Name("strong".into()), "strong", include_bytes!("../assets/fonts/Figtree-SemiBold.ttf")),
+        (FontFamily::Name("medium".into()), "medium", include_bytes!("../assets/fonts/Figtree-Medium.ttf")),
+        (FontFamily::Proportional, "text", include_bytes!("../assets/fonts/Figtree-Regular.ttf")),
     ];
     if let Some(data) = system_font() {
         f.font_data.insert("system".into(), Arc::new(data));
@@ -156,36 +133,26 @@ fn system_font() -> Option<FontData> {
 }
 
 /// Applies a theme to everything drawn from now on.
-pub fn apply(ctx: &Context, theme: Theme) {
-    let p = if theme == Theme::Day { DAY } else { NIGHT };
+pub fn apply(ctx: &Context, dark: bool) {
+    let p = if dark { NIGHT } else { DAY };
     ctx.data_mut(|d| d.insert_temp(Id::NULL, p));
-    let mut v = if p.dark { Visuals::dark() } else { Visuals::light() };
-    v.override_text_color = Some(p.text);
-    v.weak_text_color = Some(p.muted);
+    let mut v = if dark { Visuals::dark() } else { Visuals::light() };
     v.panel_fill = p.bg;
-    v.window_fill = p.panel;
-    v.window_stroke = Stroke::NONE;
-    v.extreme_bg_color = p.bg;
-    v.text_edit_bg_color = Some(p.bg);
-    v.hyperlink_color = p.accent;
-    v.selection.bg_fill = p.accent.gamma_multiply(0.45);
-    v.selection.stroke = Stroke::new(2.0, p.accent);
-    v.window_corner_radius = CornerRadius::same(10);
-    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.corner_radius = CornerRadius::same(6);
-        w.bg_fill = p.raised;
-        w.weak_bg_fill = p.raised;
-        w.bg_stroke = Stroke::new(1.0, p.line);
-        w.fg_stroke = Stroke::new(1.0, p.text);
-        w.expansion = 0.0;
-    }
-    let mut s = Style { visuals: v, ..Style::default() };
-    s.spacing.item_spacing = vec2(10.0, 8.0);
-    s.spacing.window_margin = Margin::same(28);
-    s.spacing.scroll.bar_width = 8.0;
-    s.spacing.scroll.floating = true;
-    s.interaction.selectable_labels = false;
-    s.override_font_id = Some(text(15.0));
-    ctx.set_theme(if p.dark { eframe::egui::Theme::Dark } else { eframe::egui::Theme::Light });
+    v.override_text_color = Some(p.text);
+    let s = Style { visuals: v, ..Style::default() };
+    ctx.set_theme(if dark { eframe::egui::Theme::Dark } else { eframe::egui::Theme::Light });
     ctx.all_styles_mut(|x| *x = s.clone());
+}
+
+/// Whether the desktop asks for dark windows, where the window system does
+/// not say: on Linux.
+pub fn desktop_is_dark() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let ask = std::process::Command::new("gdbus")
+        .args(["call", "--session", "--timeout", "2", "--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop"])
+        .args(["--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"])
+        .output();
+    ask.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("uint32 1"))
 }

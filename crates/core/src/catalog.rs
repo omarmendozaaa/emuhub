@@ -137,6 +137,17 @@ impl Profile {
     pub fn default_args(&self) -> &str {
         self.args.here().unwrap_or("{rom}")
     }
+
+    /// The part of its arguments that asks for full screen, if any.
+    pub fn fullscreen_arg(&self) -> Option<&'static str> {
+        const KNOWN: &[&str] = &["--fullscreen", "-fullscreen", "-C Dolphin.Display.Fullscreen=True", "-config window:fullscreen=yes", "-f"];
+        KNOWN.iter().copied().find(|k| has_arg(self.default_args(), k))
+    }
+}
+
+/// Whether some arguments have this one, whole.
+pub fn has_arg(args: &str, arg: &str) -> bool {
+    format!(" {args} ").contains(&format!(" {arg} "))
 }
 
 static CATALOG: LazyLock<Vec<Profile>> =

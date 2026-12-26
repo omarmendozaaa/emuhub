@@ -1,10 +1,9 @@
 //! Settings: emulators, folders, rooms and how EmuHub looks.
 
-use super::*;
+use super::{*, browse::{Browse, Want}, list::{Tone, noted}, write::Write};
 use crate::updates::{VERSION, updater};
-use emuhub_core::{consoles::CONSOLES, launch, migrate, paths, store::{self, Buttons, Theme}};
+use emuhub_core::{Console, Emulator, consoles::CONSOLES, launch, migrate, paths, store::{self, Buttons, Theme}};
 use emuhub_remote::{self as remote, MOONLIGHT, SUNSHINE, ToolInfo};
-use rfd::FileDialog;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -23,507 +22,485 @@ const SECTIONS: [(Section, &str); 5] = [
     (Section::About, "Acerca de"),
 ];
 
-/// Where the user is in the settings and what they are writing.
-pub struct State {
-    pub section: Section,
-    /// The console open in "Juegos y BIOS".
-    pub console: Option<String>,
-    pub(super) emulators: emulators::Page,
-    /// The room settings being written: they are kept once they are right.
-    friends: Option<[String; 5]>,
-    friends_error: String,
+/// Where the user is in the settings.
+pub struct Settings {
+    at: usize,
+    /// On the rows of the section rather than on its name.
+    inside: bool,
+    list: List,
 }
 
-impl State {
+#[derive(Clone)]
+enum Key {
+    None,
+    AddEmulator,
+    Emulator(String),
+    Scan,
+    Covers,
+    Console(&'static Console),
+    Name,
+    Quality,
+    Tool(&'static ToolInfo),
+    Server,
+    Password,
+    ServerHelp,
+    Theme,
+    Buttons,
+    Sounds,
+    Fullscreen,
+    Minimize,
+    Update,
+    News,
+    Data,
+    Quit,
+}
+
+const THEMES: [(Theme, &str); 3] = [(Theme::Auto, "Automático"), (Theme::Day, "Claro"), (Theme::Night, "Oscuro")];
+const BUTTONS: [(Buttons, &str); 5] = [
+    (Buttons::Auto, "Automático"),
+    (Buttons::Xbox, "Xbox"),
+    (Buttons::PlayStation, "PlayStation"),
+    (Buttons::Nintendo, "Nintendo"),
+    (Buttons::Keyboard, "Teclado"),
+];
+
+impl Settings {
     pub fn new(section: Section) -> Self {
-        Self { section, console: None, emulators: emulators::Page::List, friends: None, friends_error: String::new() }
+        Self { at: SECTIONS.iter().position(|s| s.0 == section).unwrap_or(0), inside: true, list: List::default() }
     }
 
-    fn go(&mut self, section: Section) {
-        *self = Self::new(section);
+    fn go(&mut self, at: usize) {
+        (self.at, self.list) = (at, List::default());
     }
 
-    /// Goes one level up. Returns whether there was one.
-    fn up(&mut self) -> bool {
-        match self.section {
-            Section::Emulators if !matches!(self.emulators, emulators::Page::List) => {
-                self.emulators = emulators::Page::List;
-                true
-            }
-            Section::Games => self.console.take().is_some(),
-            _ => false,
+    /// Changes the section or gets in and out of it.
+    fn act(&mut self, app: &App, a: Act) -> bool {
+        let n = SECTIONS.len();
+        match a {
+            Act::Prev => self.go((self.at + n - 1) % n),
+            Act::Next => self.go((self.at + 1) % n),
+            Act::Menu => return false,
+            Act::Back if !self.inside => return false,
+            Act::Back | Act::Left => self.inside = false,
+            Act::Right | Act::Ok => self.inside = true,
+            Act::Up if !self.inside => self.go(self.at.saturating_sub(1)),
+            Act::Down if !self.inside => self.go((self.at + 1).min(n - 1)),
+            _ => return true,
         }
-    }
-}
-
-pub fn show(app: &mut App, ui: &mut Ui) {
-    // Taken out while it is on screen, so that it can change the rest.
-    let Panel::Settings(mut s) = std::mem::replace(&mut app.panel, Panel::None) else { return };
-    let screen = ui.max_rect();
-    let p = pal(ui.ctx());
-    ui.painter().rect_filled(screen, 0.0, p.bg);
-    library::backdrop(app, ui.painter(), screen, 0.35);
-
-    let mut keep = true;
-    if app.back() || app.input.take(Act::Settings) {
-        app.sound(Sound::Back);
-        keep = s.up();
-        focus_first(ui.ctx());
-    }
-    for (a, d) in [(Act::Prev, SECTIONS.len() - 1), (Act::Next, 1)] {
-        if app.input.take(a) {
-            let i = SECTIONS.iter().position(|x| x.0 == s.section).unwrap_or(0);
-            s.go(SECTIONS[(i + d) % SECTIONS.len()].0);
-            focus_first(ui.ctx());
-            moved(app);
-        }
-    }
-    let arrows = ui.input(|i| [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::ArrowLeft, egui::Key::ArrowRight].iter().any(|k| i.key_pressed(*k)));
-    if arrows && !was_editing(ui.ctx()) {
         moved(app);
+        true
     }
+}
 
-    let wide = screen.width() > 860.0;
-    let side = if wide { 280.0 } else { 0.0 };
-    let foot = pos2(screen.left() + if wide { 48.0 } else { 28.0 }, screen.bottom() - 32.0);
-    if wide {
-        let mut nav = area(ui, Rect::from_min_max(screen.min + vec2(36.0, 34.0), pos2(screen.left() + side, screen.bottom() - 70.0)));
-        nav.spacing_mut().item_spacing.y = 4.0;
-        nav.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new("Ajustes").font(theme::title(26.0)).color(p.text));
-        });
-        nav.add_space(14.0);
-        for (section, name) in SECTIONS {
-            if nav_item(&mut nav, name, section == s.section).clicked() {
-                s.go(section);
-            }
-        }
-    }
-    let content = Rect::from_min_max(pos2(screen.left() + side, screen.top()), pos2(screen.right(), screen.bottom() - 64.0));
-    let mut inner = area(ui, content);
-    egui::ScrollArea::vertical().id_salt((s.section as u8, s.console.clone(), s.emulators.key())).auto_shrink(false).show(&mut inner, |ui| {
-        let margin = if wide { 40.0 } else { 28.0 };
-        Frame::new().inner_margin(Margin { left: margin as i8, right: margin as i8, top: 36, bottom: 40 }).show(ui, |ui| {
-            let width = ui.available_width().min(780.0);
-            ui.set_max_width(width);
-            ui.set_width(width);
-            if !wide {
-                let mut section = s.section;
-                if not_first(ui, |ui| choice(ui, &mut section, &SECTIONS)) {
-                    s.go(section);
+impl Page for Settings {
+    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
+        if !self.inside {
+            for a in std::mem::take(&mut app.input.acts) {
+                if !self.act(app, a) {
+                    return false;
                 }
-                ui.add_space(14.0);
             }
-            match s.section {
-                Section::Emulators => emulators::show(app, ui, &mut s),
-                Section::Games => games(app, ui, &mut s),
-                Section::Friends => friends(app, ui, &mut s),
-                Section::Look => look(app, ui),
-                Section::About => about(app, ui),
-            }
-        });
-    });
-    hints(app, ui, foot, &[(Act::Ok, "Elegir"), (Act::Back, "Volver"), (Act::Prev, "Sección anterior"), (Act::Next, "Siguiente")][..if wide { 4 } else { 2 }]);
-    // Whatever was done may have opened something else.
-    if keep && matches!(app.panel, Panel::None) && !app.room.open() {
-        app.panel = Panel::Settings(s);
-    }
-}
-
-fn nav_item(ui: &mut Ui, name: &str, on: bool) -> Response {
-    let p = pal(ui.ctx());
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width() - 12.0, 40.0), Sense::click());
-    r.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, name));
-    let fill = if on { p.text } else if hot(ui, &r) { p.raised } else { Color32::TRANSPARENT };
-    ui.painter().rect_filled(rect, 7.0, fill);
-    ui.painter().text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, name, theme::heading(15.0), if on { p.bg } else { p.text });
-    // The section one arrives at has the focus, not its name.
-    not_first(ui, |ui| control(ui, &r, 7.0));
-    r.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-/// A page's name and what it is for.
-pub(super) fn page(ui: &mut Ui, title: &str, text: &str) {
-    ui.label(egui::RichText::new(title).font(theme::title(32.0)).color(pal(ui.ctx()).text));
-    if !text.is_empty() {
-        muted(ui, text);
-    }
-    ui.add_space(12.0);
-}
-
-/// Goes back to the list this page came from.
-pub(super) fn crumb(ui: &mut Ui, text: &str) -> bool {
-    let c = not_first(ui, |ui| button(ui, &format!("← {text}"), Look::Quiet));
-    ui.add_space(4.0);
-    c
-}
-
-// ---- Games ----
-
-fn games(app: &mut App, ui: &mut Ui, s: &mut State) {
-    if let Some(c) = s.console.clone().and_then(|c| emuhub_core::console(&c)) {
-        return console(app, ui, s, c);
-    }
-    page(ui, "Juegos y BIOS", "Dónde guardas los juegos de cada consola. EmuHub solo los lee: no los mueve ni los cambia.");
-    ui.horizontal_wrapped(|ui| {
-        if app.scanning {
-            muted(ui, "Buscando juegos…");
-        } else if button(ui, "Buscar juegos ahora", Look::Normal) {
-            app.scan(true);
         }
-    });
-    let mut auto = app.store.settings().auto_covers;
-    ui.add_space(4.0);
-    if toggle(ui, &mut auto, "Descargar portadas", "Busca la caja de cada juego en la colección de libretro. Las que elijas tú no se cambian.") {
-        app.change_settings(|s| s.auto_covers = auto);
-        app.fetch_covers();
+        let m = spots(ui).middle;
+        let c = pal(ui.ctx());
+        let y = m.top() + m.height() * if m.height() < 460.0 { 0.0 } else { 0.05 };
+        let y = title(ui, pos2(m.left(), y), m.width(), "Ajustes", "") + 24.0;
+        let (side, gap) = if m.width() > 1000.0 { (312.0, 64.0) } else { (m.width() * 0.3, 20.0) };
+        for (i, (_, name)) in SECTIONS.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(m.left(), y + i as f32 * 68.0), vec2(side, 64.0_f32.min((m.bottom() - y) / 5.0 - 4.0)));
+            let r = r.translate(vec2(0.0, i as f32 * (r.height() - 64.0)));
+            let resp = press(ui, r, ("section", i), name);
+            let on = i == self.at;
+            if on && !self.inside {
+                resp.request_focus();
+                ui.painter().rect_filled(r, 20.0, c.panel);
+                ui.painter().rect_stroke(r.expand(1.0), 21.0, Stroke::new(4.0, c.accent), StrokeKind::Middle);
+            } else if on || resp.hovered() {
+                ui.painter().rect_filled(r, 20.0, if on { c.soft } else { c.soft.gamma_multiply(0.6) });
+            }
+            let ink = if on { c.text } else { c.muted };
+            let g = lines(ui.painter(), name, theme::strong(20.0), ink, side - 40.0, 1);
+            ui.painter().galley(pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, ink);
+            if resp.clicked() {
+                self.go(i);
+                self.inside = true;
+                moved(app);
+            }
+        }
+        let rows = match SECTIONS[self.at].0 {
+            Section::Emulators => emulators(app),
+            Section::Games => games(app),
+            Section::Friends => friends(app),
+            Section::Look => look(app),
+            Section::About => about(app),
+        };
+        let x = m.left() + side + gap;
+        let r = Rect::from_min_max(pos2(x, y), pos2(m.right().min(x + 820.0), m.bottom() - 6.0));
+        let did = self.list.show(app, ui, r, &rows, self.inside);
+        let (note, pick) = if self.inside { noted(&self.list, &rows) } else { Default::default() };
+        let mut hints = vec![(Act::Ok, "Elegir")];
+        if pick {
+            hints.push((Act::Left, "Cambiar"));
+        }
+        hints.push((Act::Back, "Volver"));
+        footer(app, ui, &hints, &note);
+        match did {
+            Did::Nothing => {}
+            Did::Other(a) => return self.act(app, a),
+            did => {
+                self.inside = true;
+                apply(app, did);
+            }
+        }
+        true
     }
-    ui.add_space(10.0);
+}
+
+fn emulators(app: &App) -> Vec<Row<Key>> {
+    let all = app.store.emulators();
+    let mut rows = vec![Row::new(Key::AddEmulator, "Añadir emulador").note("EmuHub no trae ninguno: usa los que tengas instalados, cada uno con sus propios ajustes.")];
+    rows.extend(all.iter().map(|e| {
+        let consoles = emulators::shorts(&e.consoles);
+        let r = Row::new(Key::Emulator(e.id.clone()), &e.name);
+        match e.problem(None) {
+            None => r.state(Tone::Ok, "Listo").note(consoles),
+            Some(why) => r.state(Tone::Bad, "Necesita atención").note(why),
+        }
+    }));
+    rows
+}
+
+fn games(app: &App) -> Vec<Row<Key>> {
     let games = app.store.games();
-    let p = pal(ui.ctx());
+    let scan = Row::new(Key::Scan, if app.scanning { "Buscando juegos…" } else { "Buscar juegos ahora" });
+    let mut rows = vec![
+        scan.note("Mira otra vez en las carpetas de cada consola. EmuHub solo lee los juegos: no los mueve ni los cambia."),
+        Row::new(Key::Covers, "Descargar portadas").switch(app.store.settings().auto_covers).note("Busca la caja de cada juego en la colección de libretro. Las que elijas tú no se cambian."),
+    ];
     let mut maker = "";
     for c in CONSOLES {
         if maker != c.maker {
             maker = c.maker;
-            ui.add_space(10.0);
-            heading(ui, maker, 16.0);
+            rows.push(Row::head(Key::None, maker));
         }
         let n = games.iter().filter(|g| g.console == c.id).count();
-        let dirs = app.store.console(c.id).rom_dirs.len();
-        let detail = match (n, dirs) {
-            (_, 0) => "Sin carpeta".into(),
-            (0, _) => "No hay juegos en su carpeta".into(),
-            (n, _) => human::count(n, "juego", "juegos"),
-        };
-        let badge = if dirs == 0 {
-            None
+        let e = app.store.console_emulator(c.id);
+        let r = Row::new(Key::Console(c), c.name);
+        rows.push(if app.store.console(c.id).rom_dirs.is_empty() {
+            r.value("Sin carpeta").note("Elige dónde guardas sus juegos.")
+        } else if let Some(why) = e.map_or(Some(format!("No hay ningún emulador de {}", c.short)), |e| e.problem(Some(c.id))) {
+            r.state(Tone::Bad, "Necesita atención").note(why)
+        } else if launch::requirements(c.id, e).iter().any(|r| !r.1.ok && r.1.blocks) {
+            r.state(Tone::Warn, "Falta la BIOS").note("Los archivos de sistema de la consola, que tienes que sacar de la tuya.")
         } else {
-            let e = app.store.console_emulator(c.id);
-            let missing = launch::requirements(c.id, e).iter().any(|r| !r.1.ok && r.1.blocks);
-            Some(match e {
-                None => (Mark::Warn, "Sin emulador".to_string()),
-                Some(e) if e.problem(Some(c.id)).is_some() => (Mark::Bad, format!("{} no está listo", e.name)),
-                Some(_) if missing => (Mark::Warn, "Falta la BIOS".into()),
-                Some(e) => (Mark::Ok, e.name.clone()),
-            })
-        };
-        let badge = badge.as_ref().map(|b| (b.0, b.1.as_str()));
-        if entry(ui, c.name, &detail, badge, p.console(c.accent)).clicked() {
-            s.console = Some(c.id.into());
-            focus_first(ui.ctx());
-        }
+            r.value(human::count(n, "juego", "juegos")).note(e.map_or(String::new(), |e| format!("Con {}", e.name)))
+        });
+    }
+    rows
+}
+
+fn friends(app: &App) -> Vec<Row<Key>> {
+    let s = app.store.settings();
+    let name = Some(s.remote_name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(remote::default_name);
+    let name = if name.is_empty() { "Sin poner".into() } else { name };
+    let mut rows = vec![
+        Row::new(Key::Name, "Tu nombre").value(name).note("Así te ve quien te invita cuando entras en su sala."),
+        Row::new(Key::Quality, "Calidad al unirte").pick(["720p", "1080p"], s.remote_hd as usize).note("En 1080p se ve mejor, pero necesita una conexión más rápida."),
+        Row::head(Key::None, "Los programas que hacen falta"),
+    ];
+    for t in [&SUNSHINE, &MOONLIGHT] {
+        rows.push(tool_state(app, t, Row::new(Key::Tool(t), t.name)).note(t.purpose));
+    }
+    rows.extend([
+        Row::head(Key::None, "Para jugar por internet"),
+        Row::new(Key::Server, "Servidor").value(if s.remote_server.is_empty() { "Ninguno" } else { &s.remote_server }).note("Pone en contacto los dos equipos; el juego va directo de uno a otro. En la misma red no hace falta. Solo lo necesita quien crea la sala."),
+        Row::new(Key::Password, "Clave del servidor").value(if s.remote_key.is_empty() { "Ninguna" } else { "Puesta" }).note("La que elegiste al ponerlo en marcha. No sale de este equipo."),
+        Row::new(Key::ServerHelp, "Cómo tener tu servidor gratis").note("Abre la guía en el navegador."),
+    ]);
+    rows
+}
+
+fn tool_state<K>(app: &App, t: &ToolInfo, row: Row<K>) -> Row<K> {
+    let own = own_tool(app, t);
+    if t.name == SUNSHINE.name && remote::host_supported().is_err() {
+        return row.state(Tone::Warn, "No disponible aquí");
+    }
+    match t.find(&own, &app.system) {
+        Some(_) => row.state(Tone::Ok, "Encontrado"),
+        None if app.looking => row.value("Buscando…"),
+        None if own.is_empty() => row.state(Tone::Warn, "No está instalado"),
+        None => row.state(Tone::Bad, "No se encuentra"),
     }
 }
 
-fn console(app: &mut App, ui: &mut Ui, s: &mut State, c: &'static emuhub_core::Console) {
-    if crumb(ui, "Juegos y BIOS") {
-        s.console = None;
-    }
-    page(ui, c.name, "");
-    let mut cfg = app.store.console(c.id);
-    let before = cfg.clone();
-    card(ui, |ui| {
-        heading(ui, "Carpetas de juegos", 17.0);
-        let ext = c.extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join("  ");
-        muted(ui, format!("Se busca también en sus subcarpetas: {}{ext}", if c.folder_games { "carpetas de juego y " } else { "" }));
-        for (i, d) in cfg.rom_dirs.clone().iter().enumerate() {
-            ui.horizontal(|ui| {
-                let w = ui.available_width() - 110.0;
-                let ink = pal(ui.ctx()).text;
-                let g = lines(ui.painter(), &d.to_string_lossy(), theme::text(15.0), ink, w, 1);
-                let (r, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
-                ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, ink);
-                if not_first(ui, |ui| button(ui, "Quitar", Look::Quiet)) {
-                    cfg.rom_dirs.remove(i);
-                }
-            });
-            if !d.is_dir() {
-                status(ui, Mark::Bad, "Esta carpeta ya no existe o el disco no está conectado");
-            }
-        }
-        ui.add_space(4.0);
-        if button(ui, "Añadir carpeta…", if cfg.rom_dirs.is_empty() { Look::Primary } else { Look::Normal }) {
-            let id = c.id;
-            app.ask(FileDialog::new().set_title(format!("Carpeta de juegos de {}", c.short)), true, move |app, dir| {
-                let mut cfg = app.store.console(id);
-                if !cfg.rom_dirs.contains(&dir) {
-                    cfg.rom_dirs.push(dir);
-                    let r = app.store.set_console(id, cfg);
-                    app.check(r);
-                    app.scan(true);
-                }
-            });
-        }
-    });
-    card(ui, |ui| {
-        heading(ui, "Emulador", 17.0);
-        let able: Vec<(Option<String>, String)> = app.store.emulators().iter().filter(|e| e.runs(c.id)).map(|e| (Some(e.id.clone()), e.name.clone())).collect();
-        if able.is_empty() {
-            status(ui, Mark::Warn, format!("Ninguno de tus emuladores ejecuta juegos de {}", c.short));
-            if button(ui, "Añadir un emulador", Look::Primary) {
-                s.go(Section::Emulators);
-                s.emulators = emulators::Page::Add { query: c.short.into() };
-                focus_first(ui.ctx());
-            }
-            return;
-        }
-        let mut current = app.store.console_emulator(c.id).map(|e| e.id.clone());
-        let options: Vec<(Option<String>, &str)> = able.iter().map(|(a, b)| (a.clone(), b.as_str())).collect();
-        if choice(ui, &mut current, &options) {
-            cfg.emulator = current.clone();
-        }
-        muted(ui, "Con cuál se abren sus juegos. Puedes elegir otro para un juego concreto desde sus opciones.");
-        let e = current.and_then(|id| app.store.emulator(&id)).cloned();
-        if let Some(e) = e {
-            if let Some(why) = e.problem(Some(c.id)) {
-                status(ui, Mark::Bad, why);
-            }
-            if button(ui, &format!("Configurar {}", e.name), Look::Normal) {
-                s.go(Section::Emulators);
-                s.emulators = emulators::Page::edit(&e);
-                focus_first(ui.ctx());
-            }
-        }
-    });
-    if cfg != before {
-        let dirs = cfg.rom_dirs != before.rom_dirs;
-        let r = app.store.set_console(c.id, cfg);
-        app.check(r);
-        if dirs {
-            app.scan(false);
-        }
-    }
-    let e = app.store.console_emulator(c.id).cloned();
-    bios(app, ui, &[c.id.to_string()], e.as_ref());
+/// The program the user chose, if they did.
+fn own_tool(app: &App, t: &ToolInfo) -> String {
+    let s = app.store.settings();
+    if t.name == SUNSHINE.name { s.sunshine.clone() } else { s.moonlight.clone() }
 }
 
-/// The BIOS and firmware these consoles need.
-pub(super) fn bios(app: &mut App, ui: &mut Ui, consoles: &[String], e: Option<&emuhub_core::Emulator>) {
-    let all: Vec<_> = consoles.iter().flat_map(|c| launch::requirements(c, e)).collect();
-    if all.is_empty() {
-        return;
-    }
-    card(ui, |ui| {
-        heading(ui, "BIOS", 17.0);
-        muted(ui, "Los archivos de sistema de la consola. No se pueden distribuir: tienes que sacarlos de la tuya.");
-        for (r, st) in all {
-            ui.add_space(6.0);
-            label(ui, r.label);
-            let state = if st.ok { Mark::Ok } else if st.blocks { Mark::Bad } else { Mark::Warn };
-            status(ui, state, st.detail);
-            if !st.ok {
-                muted(ui, r.hint);
-                if !st.blocks && let Some(e) = e {
-                    muted(ui, format!("EmuHub no sabe dónde la busca {}: si ya la tiene, no hace falta nada más.", e.name));
-                }
-            }
-            if button(ui, "Abrir su carpeta", if st.ok { Look::Quiet } else { Look::Normal }) {
-                let r = paths::open_folder(&r.dir());
-                app.check(r);
-            }
-        }
-    });
-}
-
-// ---- Friends ----
-
-fn friends(app: &mut App, ui: &mut Ui, s: &mut State) {
-    page(ui, "Jugar con amigos", "Invita a alguien a un juego de este equipo, o entra tú en el suyo. Quien se une no necesita tener el juego.");
-    let set = app.store.settings().clone();
-    let now = [set.remote_name, set.remote_server, set.remote_key, set.sunshine, set.moonlight];
-    let mut v = s.friends.clone().unwrap_or(now.clone());
-    let mut editing = false;
-    let mut write = |ui: &mut Ui, name: &str, help: &str, i: usize, v: &mut [String; 5], hint: &str| {
-        label(ui, name);
-        let w = ui.available_width();
-        editing |= field(ui, name, &mut v[i], hint, w).has_focus();
-        if !help.is_empty() {
-            muted(ui, help);
-        }
-        ui.add_space(6.0);
+fn look(app: &App) -> Vec<Row<Key>> {
+    let s = app.store.settings();
+    let pads = match app.input.pads() {
+        0 => "No hay ningún mando conectado.".into(),
+        n => format!("Ahora hay {}.", human::count(n, "mando conectado", "mandos conectados")),
     };
-    card(ui, |ui| {
-        heading(ui, "Los programas que hacen falta", 17.0);
-        for (t, i) in [(&SUNSHINE, 3), (&MOONLIGHT, 4)] {
-            ui.add_space(8.0);
-            tool(app, ui, t, i, &mut v);
-        }
-        ui.add_space(4.0);
-        if app.looking {
-            muted(ui, "Buscando…");
-        } else if button(ui, "Buscar de nuevo", Look::Normal) {
-            app.look();
-        }
-    });
-    card(ui, |ui| {
-        heading(ui, "Tú", 17.0);
-        ui.add_space(4.0);
-        write(ui, "Tu nombre", "Así te ve el anfitrión cuando entras en su sala.", 0, &mut v, &remote::default_name());
-        let mut hd = set.remote_hd;
-        if toggle(ui, &mut hd, "Recibir en 1080p", "Se ve mejor, pero necesita una conexión más rápida. Sin esto se recibe en 720p.") {
-            app.change_settings(|s| s.remote_hd = hd);
-        }
-    });
-    card(ui, |ui| {
-        heading(ui, "Jugar por internet", 17.0);
-        muted(ui, "En la misma red no hace falta nada. Para jugar con alguien de fuera, tu servidor pone en contacto los dos equipos; el juego va después directo de uno a otro.");
-        ui.add_space(6.0);
-        write(ui, "Servidor", "Solo lo necesita quien crea la sala: viaja dentro de la invitación.", 1, &mut v, "https://emuhub-signal.tu-cuenta.workers.dev");
-        write(ui, "Clave del servidor", "La que elegiste al publicarlo. No sale de este equipo.", 2, &mut v, "");
-        if !s.friends_error.is_empty() {
-            status(ui, Mark::Bad, &s.friends_error);
-        }
-        if button(ui, "Cómo tener tu servidor gratis", Look::Normal) {
-            let r = paths::open_external("https://github.com/omarmendozaaa/emuhub/tree/main/signal".as_ref());
-            app.check(r);
-        }
-    });
-    // Kept when the field is left, if what it says makes sense.
-    s.friends_error.clear();
-    if v != now && !editing {
-        let (server, key) = migrate::split_server_key(v[1].trim(), v[2].trim());
-        match if server.is_empty() { Ok(()) } else { remote::check_server(&server) } {
-            Ok(()) => {
-                let [name, _, _, sunshine, moonlight] = v.clone();
-                app.change_settings(|s| {
-                    (s.remote_name, s.remote_server, s.remote_key) = (name.trim().into(), server, key);
-                    (s.sunshine, s.moonlight) = (sunshine.trim().into(), moonlight.trim().into());
-                });
-                s.friends = None;
-                return;
-            }
-            Err(e) => s.friends_error = format!("El servidor no se ha guardado: {e:#}"),
-        }
-    }
-    s.friends = (v != now).then_some(v);
+    let names = |i: usize| THEMES[i].1;
+    vec![
+        Row::new(Key::Theme, "Tema").pick((0..3).map(names), THEMES.iter().position(|t| t.0 == s.theme).unwrap_or(0)).note("Automático sigue al de tu escritorio."),
+        Row::new(Key::Buttons, "Botones en pantalla")
+            .pick(BUTTONS.iter().map(|b| b.1), BUTTONS.iter().position(|b| b.0 == s.buttons).unwrap_or(0))
+            .note(format!("Automático muestra los del mando que uses. {pads}")),
+        Row::new(Key::Sounds, "Sonidos").switch(s.sounds).note("Un toque al moverte, al elegir y al volver."),
+        Row::new(Key::Fullscreen, "Pantalla completa").switch(s.fullscreen).note("También con F11."),
+        Row::new(Key::Minimize, "Apartarse al abrir un juego").switch(s.minimize_on_launch).note("Minimiza EmuHub mientras juegas. En Wayland no hace falta: el juego se abre encima."),
+    ]
 }
 
-fn tool(app: &mut App, ui: &mut Ui, t: &'static ToolInfo, i: usize, v: &mut [String; 5]) {
-    label(ui, t.name);
-    muted(ui, t.purpose);
-    let found = t.find(&v[i], &app.system);
-    let missing = i == 3 && remote::host_supported().is_err();
-    match &found {
-        Some(f) => status(ui, Mark::Ok, format!("Encontrado: {}", f.target)),
-        None if app.looking => {}
-        None if !v[i].trim().is_empty() => status(ui, Mark::Bad, format!("No se encuentra {}", v[i])),
-        None => status(ui, Mark::Warn, "No está instalado"),
-    }
-    if missing && let Err(e) = remote::host_supported() {
-        status(ui, Mark::Bad, format!("{e:#}"));
-    }
-    ui.horizontal_wrapped(|ui| {
-        if found.is_none() && !app.looking && button(ui, &format!("Descargar {}", t.name), Look::Normal) {
-            let r = paths::open_external(t.website.as_ref());
-            app.check(r);
+fn about(app: &App) -> Vec<Row<Key>> {
+    let u = &app.updates;
+    let version = if VERSION == "dev" { "Sin publicar" } else { VERSION.trim_start_matches('v') };
+    let row = Row::new(Key::Update, "Versión").value(version);
+    let update = if !updater().enabled() {
+        row.note("Esta copia no es una versión publicada, así que no se actualiza sola.")
+    } else if let (Some(done), Some((v, f))) = (u.downloading, &u.found) {
+        Row::new(Key::None, format!("Descargando {}", v.trim_start_matches('v'))).value(format!("{} de {}", human::megabytes(done), human::megabytes(f.size)))
+    } else if let Some((v, f)) = &u.found {
+        Row::new(Key::Update, format!("Actualizar a {}", v.trim_start_matches('v'))).state(Tone::Ok, human::megabytes(f.size)).note("EmuHub se cierra, se actualiza y se vuelve a abrir.")
+    } else if u.checking {
+        Row::new(Key::None, "Buscando una versión nueva…").value(version)
+    } else if !u.error.is_empty() {
+        Row::new(Key::Update, "Buscar actualizaciones").state(Tone::Bad, "No se pudo buscar").note(&u.error)
+    } else if u.checked > 0 {
+        Row::new(Key::Update, "Buscar actualizaciones").state(Tone::Ok, version).note(format!("Tienes la última versión. Comprobado {}.", human::ago(u.checked, store::now())))
+    } else {
+        Row::new(Key::Update, "Buscar actualizaciones").value(version)
+    };
+    vec![
+        update,
+        Row::new(Key::News, "Novedades").note("Abre la página de versiones en el navegador."),
+        Row::new(Key::Data, "Carpeta de datos").note(format!("La biblioteca, los ajustes y las portadas están en {}", paths::config_dir().display())),
+        Row::new(Key::None, "Licencias").note("EmuHub es software libre (MIT). No incluye emuladores, juegos ni BIOS. Portadas de libretro-thumbnails. Letra Figtree (SIL Open Font License)."),
+        Row::new(Key::Quit, "Salir de EmuHub").danger(),
+    ]
+}
+
+/// Does what was chosen in any of the sections.
+fn apply(app: &mut App, did: Did<Key>) {
+    let open = |app: &mut App, what: &str| {
+        let r = paths::open_external(what.as_ref());
+        app.check(r);
+    };
+    match did {
+        Did::Ok(Key::AddEmulator) => app.open(emulators::Add::new(None)),
+        Did::Ok(Key::Emulator(id)) => app.open(emulators::Panel::new(id)),
+        Did::Ok(Key::Scan) => app.scan(true),
+        Did::Set(Key::Covers, on) => {
+            app.change_settings(|s| s.auto_covers = on == 1);
+            app.fetch_covers();
         }
-        if button(ui, "Elegir programa…", Look::Quiet) {
-            app.ask(FileDialog::new().set_title(format!("¿Dónde está {}?", t.name)), false, move |app, p| {
-                app.change_settings(|s| *(if i == 3 { &mut s.sunshine } else { &mut s.moonlight }) = p.to_string_lossy().into());
+        Did::Ok(Key::Console(c)) => app.open(ConsolePage::new(c)),
+        Did::Ok(Key::Name) => {
+            let now = app.store.settings().remote_name.clone();
+            app.open(
+                Write::new("Tu nombre", "Así te ve quien te invita cuando entras en su sala.", now, |app, t| {
+                    app.change_settings(|s| s.remote_name = t.into());
+                    Ok(())
+                })
+                .hint(remote::default_name()),
+            );
+        }
+        Did::Set(Key::Quality, i) => app.change_settings(|s| s.remote_hd = i == 1),
+        Did::Ok(Key::Tool(t)) => app.open(ToolPage { t, list: List::default() }),
+        Did::Ok(Key::Server) => {
+            let now = app.store.settings().remote_server.clone();
+            let page = Write::new("Servidor para jugar por internet", "Viaja dentro de cada invitación: tus amigos no tienen que configurar nada.", now, |app, t| {
+                let (server, key) = migrate::split_server_key(t, &app.store.settings().remote_key);
+                if !server.is_empty() {
+                    remote::check_server(&server).map_err(|e| format!("{e:#}"))?;
+                }
+                app.change_settings(|s| (s.remote_server, s.remote_key) = (server, key));
+                Ok(())
             });
+            app.open(page.hint("https://emuhub-signal.tu-cuenta.workers.dev"));
         }
-        if !v[i].is_empty() && button(ui, "Usar el que se encuentre", Look::Quiet) {
-            v[i].clear();
+        Did::Ok(Key::Password) => {
+            let now = app.store.settings().remote_key.clone();
+            app.open(Write::new("Clave del servidor", "La que elegiste al ponerlo en marcha. No sale de este equipo.", now, |app, t| {
+                app.change_settings(|s| s.remote_key = t.into());
+                Ok(())
+            }));
         }
-    });
-}
-
-// ---- Look ----
-
-fn look(app: &mut App, ui: &mut Ui) {
-    page(ui, "Aspecto y sonido", "");
-    let mut s = app.store.settings().clone();
-    card(ui, |ui| {
-        heading(ui, "Color", 17.0);
-        choice(ui, &mut s.theme, &[(Theme::Night, "Noche"), (Theme::Day, "Día")]);
-        ui.add_space(12.0);
-        heading(ui, "Botones en pantalla", 17.0);
-        choice(
-            ui,
-            &mut s.buttons,
-            &[(Buttons::Auto, "Los del mando que uses"), (Buttons::Xbox, "Xbox"), (Buttons::PlayStation, "PlayStation"), (Buttons::Nintendo, "Nintendo"), (Buttons::Keyboard, "Teclado")],
-        );
-        ui.add_space(4.0);
-        let glyphs = match s.buttons {
-            Buttons::Auto => app.glyphs,
-            b => app.input.glyphs(b),
-        };
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-        let ink = pal(ui.ctx()).text;
-        let mut x = r.left() + 2.0;
-        for a in [Act::Ok, Act::Back, Act::Favorite, Act::Friends, Act::Prev, Act::Next, Act::JumpBack, Act::JumpAhead, Act::Options, Act::Settings] {
-            x += glyphs::draw(ui.painter(), pos2(x, r.center().y), glyphs, a, ink) + 14.0;
-        }
-        muted(
-            ui,
-            match app.input.pads() {
-                0 => "No hay ningún mando conectado.".into(),
-                n => human::count(n, "mando conectado.", "mandos conectados."),
-            },
-        );
-    });
-    card(ui, |ui| {
-        toggle(ui, &mut s.sounds, "Sonidos", "Un toque al moverte, al elegir y al volver.");
-        divider(ui);
-        toggle(ui, &mut s.fullscreen, "Pantalla completa", "También con F11.");
-        divider(ui);
-        toggle(ui, &mut s.minimize_on_launch, "Apartarse al abrir un juego", "Minimiza EmuHub mientras juegas. En Wayland no hace falta: el juego se abre encima.");
-    });
-    app.change_settings(|x| *x = s);
-}
-
-// ---- About ----
-
-fn about(app: &mut App, ui: &mut Ui) {
-    page(ui, "Acerca de", "");
-    card(ui, |ui| {
-        heading(ui, format!("EmuHub {}", if VERSION == "dev" { "sin publicar" } else { VERSION.trim_start_matches('v') }), 20.0);
-        ui.add_space(4.0);
-        let u = &app.updates;
-        if !updater().enabled() {
-            muted(ui, "Esta copia no es una versión publicada, así que no se actualiza sola.");
-        } else if let (Some(done), Some((v, f))) = (u.downloading, &u.found) {
-            muted(ui, format!("Descargando {v}: {} de {}", human::megabytes(done), human::megabytes(f.size)));
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
-            let p = pal(ui.ctx());
-            ui.painter().rect_filled(r, 4.0, p.line);
-            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * (done as f32 / f.size.max(1) as f32), 8.0)), 4.0, p.accent);
-        } else if let Some((v, f)) = u.found.clone() {
-            status(ui, Mark::Ok, format!("Hay una versión nueva: {v} ({})", human::megabytes(f.size)));
-            if button(ui, "Actualizar y reiniciar", Look::Primary) {
-                app.install_update();
-            }
-        } else {
-            if !u.error.is_empty() {
-                status(ui, Mark::Bad, format!("No se pudo buscar: {}", u.error));
-            } else if u.checked > 0 {
-                status(ui, Mark::Ok, format!("Tienes la última versión. Comprobado {}.", human::ago(u.checked, store::now())));
-            }
-            if u.checking {
-                muted(ui, "Buscando una versión nueva…");
-            } else if button(ui, "Buscar actualizaciones", Look::Normal) {
-                app.check_updates();
-            }
-        }
-        if button(ui, "Ver las novedades", Look::Quiet) {
-            let r = paths::open_external(updater().page().as_ref());
-            app.check(r);
-        }
-    });
-    card(ui, |ui| {
-        heading(ui, "Tus datos", 17.0);
-        muted(ui, "La biblioteca, los ajustes y las portadas están en tu equipo, en esta carpeta:");
-        paragraph(ui, paths::config_dir().to_string_lossy(), 14.0, pal(ui.ctx()).text);
-        if button(ui, "Abrir la carpeta", Look::Normal) {
+        Did::Ok(Key::ServerHelp) => open(app, "https://github.com/omarmendozaaa/emuhub/tree/main/signal"),
+        Did::Set(Key::Theme, i) => app.change_settings(|s| s.theme = THEMES[i].0),
+        Did::Set(Key::Buttons, i) => app.change_settings(|s| s.buttons = BUTTONS[i].0),
+        Did::Set(Key::Sounds, on) => app.change_settings(|s| s.sounds = on == 1),
+        Did::Set(Key::Fullscreen, on) => app.change_settings(|s| s.fullscreen = on == 1),
+        Did::Set(Key::Minimize, on) => app.change_settings(|s| s.minimize_on_launch = on == 1),
+        Did::Ok(Key::Update) if app.updates.found.is_some() => app.install_update(),
+        Did::Ok(Key::Update) if updater().enabled() => app.check_updates(),
+        Did::Ok(Key::News) => open(app, &updater().page()),
+        Did::Ok(Key::Data) => {
             let r = paths::open_folder(&paths::config_dir());
             app.check(r);
         }
-    });
-    card(ui, |ui| {
-        muted(ui, "EmuHub es software libre (licencia MIT). No incluye emuladores, juegos ni BIOS. Portadas de libretro-thumbnails. Letras Archivo e Instrument Sans (SIL Open Font License).");
-    });
-    if button(ui, "Salir de EmuHub", Look::Danger) {
-        app.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        Did::Ok(Key::Quit) => app.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        _ => {}
+    }
+}
+
+/// Where a console's games are and what opens them.
+pub struct ConsolePage {
+    c: &'static Console,
+    list: List,
+}
+
+#[derive(Clone)]
+enum ConsoleKey {
+    Add,
+    Dir(usize),
+    Emulator,
+    Setup(String),
+    AddEmulator,
+    Bios(usize),
+    None,
+}
+
+impl ConsolePage {
+    pub fn new(c: &'static Console) -> Self {
+        Self { c, list: List::default() }
+    }
+}
+
+impl Page for ConsolePage {
+    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
+        use ConsoleKey as K;
+        let c = self.c;
+        let cfg = app.store.console(c.id);
+        let ext = c.extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" ");
+        let mut rows = vec![Row::new(K::Add, "Añadir carpeta de juegos").note(format!("Se busca también en sus subcarpetas: {}{ext}", if c.folder_games { "carpetas de juego y " } else { "" }))];
+        for (i, d) in cfg.rom_dirs.iter().enumerate() {
+            let name = d.file_name().map_or_else(|| d.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+            let r = Row::new(K::Dir(i), name);
+            rows.push(if d.is_dir() { r.value("Quitar").note(d.to_string_lossy()) } else { r.state(Tone::Bad, "No se encuentra").note(format!("{} ya no existe o su disco no está conectado", d.display())) });
+        }
+        rows.push(Row::head(K::None, "Emulador"));
+        let able: Vec<Emulator> = app.store.emulators().iter().filter(|e| e.runs(c.id)).cloned().collect();
+        let used = app.store.console_emulator(c.id).cloned();
+        if let Some(e) = &used {
+            let at = able.iter().position(|a| a.id == e.id).unwrap_or(0);
+            rows.push(Row::new(K::Emulator, "Abrir sus juegos con").pick(able.iter().map(|e| &e.name), at).note("Puedes elegir otro para un juego concreto desde sus opciones."));
+            let r = Row::new(K::Setup(e.id.clone()), format!("Configurar {}", e.name));
+            rows.push(match e.problem(Some(c.id)) {
+                None => r.state(Tone::Ok, "Listo"),
+                Some(why) => r.state(Tone::Bad, "Necesita atención").note(why),
+            });
+        } else {
+            rows.push(Row::new(K::AddEmulator, format!("Añadir un emulador de {}", c.short)).note("Ninguno de los tuyos abre juegos de esta consola."));
+        }
+        let needs = launch::requirements(c.id, used.as_ref());
+        if !needs.is_empty() {
+            rows.push(Row::head(K::None, "BIOS"));
+            rows.extend(needs.iter().enumerate().map(|(i, n)| bios_row(K::Bios(i), n, used.as_ref())));
+        }
+        let n = app.store.games().iter().filter(|g| g.console == c.id).count();
+        let head = Head {
+            title: c.name.into(),
+            about: if app.scanning { "Buscando juegos…".into() } else { if n == 0 { "Aún sin juegos".into() } else { human::count(n, "juego", "juegos") } },
+            tile: Tile::Name(theme::console(c.id), c.maker.into(), c.short.into()),
+        };
+        match sheet(app, ui, head, &mut self.list, &rows) {
+            Did::Ok(K::Add) => app.open(Browse::new(format!("Carpeta de juegos de {}", c.name), Want::Folder, move |app, dir| {
+                let mut cfg = app.store.console(c.id);
+                if !cfg.rom_dirs.contains(&dir) {
+                    cfg.rom_dirs.push(dir);
+                    let r = app.store.set_console(c.id, cfg);
+                    app.check(r);
+                    app.scan(true);
+                }
+            })),
+            Did::Ok(K::Dir(i)) => {
+                let d = cfg.rom_dirs[i].clone();
+                app.open(game::Ask::new("¿Quitar esta carpeta?", format!("{}. Sus juegos dejarán de aparecer; los archivos no se tocan.", d.display()), "Quitar", move |app| {
+                    let mut cfg = app.store.console(c.id);
+                    cfg.rom_dirs.retain(|x| *x != d);
+                    let r = app.store.set_console(c.id, cfg);
+                    app.check(r);
+                    app.scan(false);
+                }));
+            }
+            Did::Set(K::Emulator, i) => {
+                let r = app.store.set_console(c.id, store::ConsoleConfig { emulator: Some(able[i].id.clone()), ..cfg });
+                app.check(r);
+            }
+            Did::Ok(K::Setup(id)) => app.open(emulators::Panel::new(id)),
+            Did::Ok(K::AddEmulator) => app.open(emulators::Add::new(Some(c.id))),
+            Did::Ok(K::Bios(i)) => {
+                let r = paths::open_folder(&needs[i].0.dir());
+                app.check(r);
+            }
+            Did::Other(Act::Back) => return false,
+            _ => {}
+        }
+        true
+    }
+}
+
+/// A BIOS or firmware and how it is.
+pub(super) fn bios_row<K>(key: K, (r, st): &(&'static emuhub_core::requirements::Requirement, launch::Status), e: Option<&Emulator>) -> Row<K> {
+    let row = Row::new(key, r.label);
+    if st.ok {
+        return row.state(Tone::Ok, "Lista").note(&st.detail);
+    }
+    let own = e.filter(|_| !st.blocks).map_or(String::new(), |e| format!(" Si {} ya la tiene, no hace falta.", e.name));
+    row.state(if st.blocks { Tone::Bad } else { Tone::Warn }, "Falta").note(format!("Ponla en la carpeta que se abre aquí. {}{own}", r.hint))
+}
+
+/// A program for playing with friends.
+struct ToolPage {
+    t: &'static ToolInfo,
+    list: List,
+}
+
+#[derive(Clone)]
+enum ToolKey {
+    State,
+    Get,
+    Choose,
+    Forget,
+    Look,
+}
+
+impl Page for ToolPage {
+    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
+        use ToolKey as K;
+        let t = self.t;
+        let own = own_tool(app, t);
+        let found = t.find(&own, &app.system);
+        let state = tool_state(app, t, Row::new(K::State, "Estado"));
+        let why = if t.name == SUNSHINE.name { remote::host_supported().err().map(|e| format!("{e:#}")) } else { None };
+        let mut rows = vec![state.note(why.or_else(|| found.as_ref().map(|f| f.target.to_string())).unwrap_or(own.clone()))];
+        if found.is_none() {
+            rows.push(Row::new(K::Get, format!("Descargar {}", t.name)).note(format!("Abre {}", t.website)));
+        }
+        rows.push(Row::new(K::Look, if app.looking { "Buscando…" } else { "Buscar de nuevo" }));
+        rows.push(Row::new(K::Choose, "Elegir programa").note("Si lo tienes en una carpeta donde EmuHub no lo encuentra."));
+        if !own.is_empty() {
+            rows.push(Row::new(K::Forget, "Usar el que se encuentre").note(format!("Ahora se usa {own}")));
+        }
+        let head = Head { title: t.name.into(), about: t.purpose.into(), tile: Tile::Icon(Icon::Friends) };
+        let set = move |app: &mut App, v: String| app.change_settings(|s| *(if t.name == SUNSHINE.name { &mut s.sunshine } else { &mut s.moonlight }) = v);
+        match sheet(app, ui, head, &mut self.list, &rows) {
+            Did::Ok(K::Get) => {
+                let r = paths::open_external(t.website.as_ref());
+                app.check(r);
+            }
+            Did::Ok(K::Look | K::State) => app.look(),
+            Did::Ok(K::Choose) => app.open(Browse::new(format!("¿Dónde está {}?", t.name), Want::Program, move |app, p| set(app, p.to_string_lossy().into()))),
+            Did::Ok(K::Forget) => set(app, String::new()),
+            Did::Other(Act::Back) => return false,
+            _ => {}
+        }
+        true
     }
 }

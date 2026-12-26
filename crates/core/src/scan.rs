@@ -148,7 +148,6 @@ fn folder_game(dir: &Path) -> Option<Game> {
         path: eboot,
         serial: get("TITLE_ID").to_string(),
         cover: image("ICON0.PNG"),
-        backdrop: image("PIC1.PNG"),
         ..Game::default()
     })
 }

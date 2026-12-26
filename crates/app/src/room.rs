@@ -1,6 +1,6 @@
 //! Playing with friends: opening a room for a game or joining one.
 
-use crate::{app::{App, Panel}, sound::Sound, ui};
+use crate::{app::App, sound::Sound, ui};
 use emuhub_core::{Game, launch, paths, prepare};
 use emuhub_remote::{self as remote, Cancel, Guest, GuestOptions, Host, HostEvent, HostOptions, MOONLIGHT, Player, SUNSHINE, Seat};
 use std::{path::PathBuf, sync::{Arc, Mutex}, thread, time::Duration};
@@ -30,6 +30,10 @@ pub struct HostRoom {
     pub warnings: Vec<String>,
     /// The seat being moved.
     pub moving: Option<usize>,
+    /// Where the player is: on the seats or, below, on the buttons.
+    pub up: bool,
+    pub at: usize,
+    pub button: usize,
     slot: HostSlot,
     cancel: Cancel,
     pads_at_open: usize,
@@ -55,6 +59,7 @@ pub struct Limits {
 }
 
 /// What the host chooses before opening a room.
+#[derive(Clone)]
 pub struct Setup {
     pub game: String,
     pub limits: Limits,
@@ -164,15 +169,12 @@ impl App {
         if let Err(r) = launch::can_play(&g, self.store.emulator_for(&g)) {
             return self.refused(r);
         }
-        self.sound(Sound::Ok);
-        self.panel = Panel::Setup(Setup { limits: self.limits(&g), game: g.id, host_plays: true, players: 2 });
-        ui::focus_first(&self.ctx);
+        self.open(ui::rooms::SetupPage::new(Setup { limits: self.limits(&g), game: g.id, host_plays: true, players: 2 }));
     }
 
     /// Opens the room: this screen starts being shared. The game starts
     /// later, from the room, so the host can wait for the guests.
     pub fn open_room(&mut self, s: Setup) {
-        self.panel = Panel::None;
         let Some(g) = self.store.game(&s.game).cloned() else { return };
         let Some(sunshine) = SUNSHINE.find(&self.store.settings().sunshine, &self.system) else { return };
         let players = remote::clamp_players(s.players, s.host_plays, s.limits.most);
@@ -187,13 +189,17 @@ impl App {
             code: String::new(),
             warnings: vec![],
             moving: None,
+            up: false,
+            at: 0,
+            // Inviting comes first.
+            button: 1,
             slot: slot.clone(),
             cancel: cancel.clone(),
             pads_at_open: pads,
             pads: (pads, 0),
         });
-        ui::focus_first(&self.ctx);
-        self.sound(Sound::Ok);
+        self.closing = false;
+        self.turn(Sound::Ok);
 
         let settings = self.store.settings();
         let server = remote::with_key(&settings.remote_server, &settings.remote_key);
@@ -231,7 +237,6 @@ impl App {
             tasks.send(move |app| {
                 if let Room::Host(r) = &mut app.room {
                     (r.code, r.warnings) = (code, warnings);
-                    ui::focus_first(&app.ctx);
                 }
             });
             loop {
@@ -327,24 +332,20 @@ impl App {
     }
 
     /// Goes into a friend's room.
-    pub fn join(&mut self, code: &str) {
+    pub fn join(&mut self, code: &str) -> Result<(), String> {
         let code = code.trim().to_string();
-        if let Err(e) = remote::Invite::decode(&code) {
-            return self.fail(format!("{e:#}"));
-        }
+        remote::Invite::decode(&code).map_err(|e| format!("{e:#}"))?;
         let s = self.store.settings();
         let Some(moonlight) = MOONLIGHT.find(&s.moonlight, &self.system) else {
-            let why = self.cannot_join().unwrap_or_default();
-            return self.fail(why);
+            return Err(self.cannot_join().unwrap_or_default());
         };
         let name = match remote::clean_name(&s.remote_name) {
             n if n.is_empty() => remote::default_name(),
             n => n,
         };
         let (hd, cancel, tasks) = (s.remote_hd, Cancel::new(), self.tasks.clone());
-        self.panel = Panel::None;
         self.room = Room::Guest(GuestRoom { status: "Buscando la sala…".into(), playing: false, cancel: cancel.clone() });
-        self.sound(Sound::Ok);
+        self.turn(Sound::Ok);
         thread::spawn(move || {
             let on_status = tasks.clone();
             let status = move |text: &str| {
@@ -391,6 +392,7 @@ impl App {
                 }
             });
         });
+        Ok(())
     }
 
     /// Leaves a friend's room, or stops trying to get in.

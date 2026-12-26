@@ -1,7 +1,7 @@
 //! Gamepads and keyboard, turned into what the player wants to do.
 
 use crate::glyphs::Glyphs;
-use eframe::egui::{Context, Event, Key, Modifiers, RawInput};
+use eframe::egui::{Context, Event, ImeEvent, Key, Modifiers, PointerButton, RawInput};
 use emuhub_core::store::Buttons;
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
 use std::{collections::HashMap, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc}, thread, time::{Duration, Instant}};
@@ -15,34 +15,26 @@ pub enum Act {
     Right,
     Ok,
     Back,
+    Options,
     Favorite,
-    Friends,
-    Search,
     /// The tab before or after this one.
     Prev,
     Next,
-    /// A page, or a letter, at a time.
+    /// A letter, or a few games, at a time.
     JumpBack,
     JumpAhead,
-    Settings,
-    Options,
+    Menu,
+    /// How things are shown; where there is only one way, searching.
+    View,
+    Search,
+    Paste,
 }
 
 impl Act {
-    /// The key that does this where the interface moves by focus.
-    fn focus_key(self) -> Option<Key> {
-        Some(match self {
-            Act::Up => Key::ArrowUp,
-            Act::Down => Key::ArrowDown,
-            Act::Left => Key::ArrowLeft,
-            Act::Right => Key::ArrowRight,
-            Act::Ok => Key::Enter,
-            Act::Back => Key::Escape,
-            _ => return None,
-        })
-    }
-
     fn from_key(k: Key, m: Modifiers) -> Option<Self> {
+        if m.command || m.alt {
+            return (m.command && k == Key::F).then_some(Act::Search);
+        }
         Some(match k {
             Key::ArrowUp => Act::Up,
             Key::ArrowDown => Act::Down,
@@ -53,14 +45,45 @@ impl Act {
             Key::Tab if m.shift => Act::Prev,
             Key::Tab | Key::E => Act::Next,
             Key::Q => Act::Prev,
-            Key::F if m.command => Act::Search,
+            Key::M => Act::Options,
             Key::F => Act::Favorite,
-            Key::J => Act::Friends,
+            Key::S => Act::View,
             Key::Slash => Act::Search,
             Key::PageUp => Act::JumpBack,
             Key::PageDown => Act::JumpAhead,
-            Key::F10 => Act::Settings,
-            Key::M => Act::Options,
+            Key::F10 => Act::Menu,
+            _ => return None,
+        })
+    }
+}
+
+/// What a keyboard does while text is being written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    Text(String),
+    Erase,
+    Delete,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    Enter,
+}
+
+impl Typed {
+    fn from_key(k: Key) -> Option<Self> {
+        Some(match k {
+            Key::Backspace => Typed::Erase,
+            Key::Delete => Typed::Delete,
+            Key::ArrowUp => Typed::Up,
+            Key::ArrowDown => Typed::Down,
+            Key::ArrowLeft => Typed::Left,
+            Key::ArrowRight => Typed::Right,
+            Key::Home => Typed::Home,
+            Key::End => Typed::End,
+            Key::Enter => Typed::Enter,
             _ => return None,
         })
     }
@@ -77,6 +100,12 @@ pub struct Input {
     last: Glyphs,
     /// What to do this frame.
     pub acts: Vec<Act>,
+    /// The mouse pointer is out of the way.
+    pub hidden: bool,
+    /// What was asked for with the mouse, for the next frame.
+    pub later: Vec<Act>,
+    /// What was written this frame, where text is.
+    pub typed: Vec<Typed>,
 }
 
 impl Input {
@@ -89,11 +118,16 @@ impl Input {
                 let _ = tx.send((a, g));
                 ctx.request_repaint();
             };
+            #[cfg(debug_assertions)]
+            if let Some(path) = std::env::var_os("EMUHUB_FAKE_PAD") {
+                p.store(1, Ordering::Relaxed);
+                return pretend(path.as_ref(), send);
+            }
             if let Err(e) = read(&p, &m, &|| ctx.request_repaint(), send) {
                 log::warn!("mandos: {e}");
             }
         });
-        Self { rx, pads, muted, last: Glyphs::Keyboard, acts: vec![] }
+        Self { rx, pads, muted, last: Glyphs::Keyboard, acts: vec![], later: vec![], hidden: false, typed: vec![] }
     }
 
     /// How many gamepads there are.
@@ -103,6 +137,11 @@ impl Input {
 
     pub fn mute(&self, on: bool) {
         self.muted.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the player used the keyboard or the mouse last.
+    pub fn by_keyboard(&self) -> bool {
+        self.last == Glyphs::Keyboard
     }
 
     /// The buttons to show, given the user's choice.
@@ -116,46 +155,55 @@ impl Input {
         }
     }
 
-    /// Gathers what the player did. Where the interface moves by focus, the
-    /// gamepad acts as the keyboard; elsewhere, both become [`Act`]s.
-    /// `writing` leaves the letters to a text field.
-    pub fn collect(&mut self, raw: &mut RawInput, by_focus: bool, writing: bool) {
-        self.acts.clear();
-        for (a, g) in self.rx.try_iter().collect::<Vec<_>>() {
+    /// Gathers what the player did, taking it from the interface: every
+    /// screen moves by [`Act`]s. While `writing`, the keyboard writes.
+    pub fn collect(&mut self, raw: &mut RawInput, writing: bool) {
+        self.acts = std::mem::take(&mut self.later);
+        self.typed.clear();
+        for (a, g) in self.rx.try_iter() {
             // Another window has the gamepads.
-            if !raw.focused {
-                continue;
+            if raw.focused {
+                self.last = g;
+                self.acts.push(a);
             }
-            self.last = g;
-            match a.focus_key().filter(|_| by_focus) {
-                Some(key) => {
-                    let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-                    raw.events.extend([event(true), event(false)]);
+        }
+        let mut away = !self.acts.is_empty();
+        raw.events.retain(|e| {
+            let act = match e {
+                Event::Text(t) | Event::Paste(t) | Event::Ime(ImeEvent::Commit(t)) if writing => {
+                    self.typed.push(Typed::Text(t.clone()));
+                    None
                 }
-                None => self.acts.push(a),
-            }
+                Event::Key { key, pressed, .. } if writing && *key != Key::Escape => match Typed::from_key(*key) {
+                    Some(t) if *pressed => {
+                        self.typed.push(t);
+                        None
+                    }
+                    Some(_) => return false,
+                    // The interface would press what is chosen with it.
+                    None => return *key != Key::Space && *key != Key::Tab,
+                },
+                Event::Key { key, pressed, modifiers, .. } => match Act::from_key(*key, *modifiers) {
+                    Some(a) if *pressed => Some(a),
+                    Some(_) => return false,
+                    None => return true,
+                },
+                Event::PointerButton { button: PointerButton::Extra1, pressed: true, .. } => Some(Act::Back),
+                _ => return true,
+            };
+            self.last = Glyphs::Keyboard;
+            self.acts.extend(act);
+            away = true;
+            false
+        });
+        // A mouse left still would point at things while the player moves by
+        // other means.
+        if away && !raw.events.iter().any(|e| matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. })) {
+            raw.events.push(Event::PointerGone);
+            self.hidden = true;
+        } else if raw.events.iter().any(|e| matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. })) {
+            self.hidden = false;
         }
-        for e in &raw.events {
-            if let Event::Key { key, pressed: true, modifiers, .. } = e
-                && let Some(a) = Act::from_key(*key, *modifiers)
-            {
-                self.last = Glyphs::Keyboard;
-                // There, the focus takes the keys that move it, and Tab.
-                if !by_focus || (!writing && a.focus_key().is_none() && *key != Key::Tab) {
-                    self.acts.push(a);
-                }
-            }
-        }
-        if !by_focus {
-            raw.events.retain(|e| !matches!(e, Event::Key { key, modifiers, .. } if Act::from_key(*key, *modifiers).is_some()));
-        }
-    }
-
-    /// Whether the player did something, taking it off the list.
-    pub fn take(&mut self, a: Act) -> bool {
-        let n = self.acts.len();
-        self.acts.retain(|x| *x != a);
-        self.acts.len() != n
     }
 }
 
@@ -181,14 +229,14 @@ fn act(b: Button, g: Glyphs) -> Option<Act> {
         Button::East if nintendo => Act::Ok,
         Button::South => Act::Ok,
         Button::East => Act::Back,
-        Button::West => Act::Favorite,
-        Button::North => Act::Friends,
+        Button::West => Act::Options,
+        Button::North => Act::Favorite,
         Button::LeftTrigger => Act::Prev,
         Button::RightTrigger => Act::Next,
         Button::LeftTrigger2 => Act::JumpBack,
         Button::RightTrigger2 => Act::JumpAhead,
-        Button::Start => Act::Settings,
-        Button::Select => Act::Options,
+        Button::Start => Act::Menu,
+        Button::Select => Act::View,
         Button::DPadUp => Act::Up,
         Button::DPadDown => Act::Down,
         Button::DPadLeft => Act::Left,
@@ -200,6 +248,23 @@ fn act(b: Button, g: Glyphs) -> Option<Act> {
 /// Whether holding the button repeats it.
 fn repeats(a: Act) -> bool {
     matches!(a, Act::Up | Act::Down | Act::Left | Act::Right | Act::JumpBack | Act::JumpAhead)
+}
+
+/// Presses buttons without a gamepad, for trying the interface: a pipe with
+/// the names of what they do, one per line.
+#[cfg(debug_assertions)]
+fn pretend(path: &std::path::Path, send: impl Fn(Act, Glyphs)) {
+    use Act::*;
+    loop {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        for name in text.lines() {
+            let all = [Up, Down, Left, Right, Ok, Back, Options, Favorite, Prev, Next, JumpBack, JumpAhead, Menu, View];
+            if let Some(a) = all.into_iter().find(|a| format!("{a:?}") == name) {
+                send(a, Glyphs::Xbox);
+                thread::sleep(Duration::from_millis(60));
+            }
+        }
+    }
 }
 
 const FIRST_REPEAT: Duration = Duration::from_millis(380);
@@ -297,6 +362,22 @@ mod tests {
     fn nintendo_confirms_on_the_right() {
         assert_eq!(act(Button::East, Glyphs::Nintendo), Some(Act::Ok));
         assert_eq!(act(Button::East, Glyphs::Diamond), Some(Act::Back));
+    }
+
+    #[test]
+    fn keys_write_or_act() {
+        let (_tx, rx) = mpsc::channel();
+        let mut i = Input { rx, pads: Arc::default(), muted: Arc::default(), last: Glyphs::Xbox, acts: vec![], later: vec![], hidden: false, typed: vec![] };
+        let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let events = vec![key(Key::F), Event::Text("f".into()), key(Key::Backspace), key(Key::Escape), key(Key::F11)];
+        let mut raw = RawInput { events: events.clone(), ..Default::default() };
+        i.collect(&mut raw, false);
+        assert_eq!((&i.acts[..], i.typed.len(), raw.events.len()), (&[Act::Favorite, Act::Back, Act::Back][..], 0, 3));
+        assert!(i.by_keyboard());
+        let mut raw = RawInput { events, ..Default::default() };
+        i.collect(&mut raw, true);
+        assert_eq!((&i.acts[..], &i.typed[..]), (&[Act::Back][..], &[Typed::Text("f".into()), Typed::Erase][..]));
+        assert_eq!(raw.events, [key(Key::F), key(Key::F11), Event::PointerGone]);
     }
 
     #[test]

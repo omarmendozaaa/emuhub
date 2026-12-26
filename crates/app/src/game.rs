@@ -1,6 +1,6 @@
 //! Starting a game and waiting for it to end.
 
-use crate::{app::App, room::{self, Room}, sound::Sound, ui::{human, settings::Section}};
+use crate::{app::App, room::{self, Room}, sound::Sound, ui::{self, human}};
 use emuhub_core::{Emulator, emulator::Invocation, launch::{self, Refusal}, prepare, store};
 use std::{io::Read, process::{Child, Stdio}, thread, time::{Duration, Instant}};
 
@@ -11,7 +11,7 @@ pub struct Running {
     pub since: Instant,
     pid: u32,
     /// The user already asked it to close once.
-    asked: bool,
+    pub asked: bool,
 }
 
 /// An emulator that fails this soon was not configured right.
@@ -22,11 +22,11 @@ const LAST_WORDS: usize = 4096;
 impl App {
     pub fn refused(&mut self, r: Refusal) {
         self.fail(&r);
-        if let Refusal::Setup { console, .. } = r {
-            let missing = self.store.console_emulator(&console).is_none();
-            self.open_settings(if missing { Section::Emulators } else { Section::Games });
-            if let crate::app::Panel::Settings(s) = &mut self.panel {
-                s.console = Some(console);
+        // To where it is solved.
+        if let Refusal::Setup { console, .. } = r && let Some(c) = emuhub_core::console(&console) {
+            match self.store.console_emulator(&console) {
+                None => self.open(ui::emulators::Add::new(Some(c.id))),
+                Some(_) => self.open(ui::settings::ConsolePage::new(c)),
             }
         }
     }
@@ -39,8 +39,9 @@ impl App {
         if let Err(e) = self.room_ready(id) {
             return self.fail(e);
         }
-        self.sound(Sound::Ok);
+        self.turn(Sound::Ok);
         self.launching = true;
+        self.opening = Some(game.id.clone());
         let emulator = self.store.emulator_for(&game).cloned();
         let tasks = self.tasks.clone();
         self.spawn(move || {
@@ -49,7 +50,7 @@ impl App {
                 tasks.send(|app| app.say(text));
             });
             move |app: &mut App| {
-                app.launching = false;
+                (app.launching, app.opening) = (false, None);
                 match (ready, emulator) {
                     (Err(r), _) => app.refused(r),
                     (Ok(run), Some(e)) => {
@@ -79,6 +80,8 @@ impl App {
             }
         };
         let mut command = run.to_command();
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let room = self.room.host();
         if let Some(h) = &room {
             command.envs(h.lock().unwrap().iter().flat_map(|h| h.game_env()));
@@ -118,14 +121,16 @@ impl App {
     }
 
     fn finished(&mut self, id: &str, played: i64, problem: Option<String>) {
-        self.running = None;
+        // Closed by force is not a problem of the emulator's.
+        let asked = self.running.take().is_some_and(|r| r.asked);
+        let problem = problem.filter(|_| !asked);
         self.input.mute(false);
         if matches!(self.room, Room::Host(_)) {
             self.close_room();
         }
         let r = self.store.update_game(id, |g| g.play_seconds += played);
         self.check(r);
-        self.shelf.refresh(&self.store);
+        self.library_changed();
         self.show_window();
         match problem {
             Some(p) => self.fail(format!("El emulador se cerró con un error: {p}")),
@@ -166,9 +171,10 @@ fn wait(child: &mut Child, start: Instant) -> Option<String> {
 
 #[cfg(unix)]
 fn kill(pid: u32, force: bool) {
+    // To its whole group: it may have been opened by a script.
     // SAFETY: only sends a signal. `running` is cleared as soon as the child
     // is gone, long before its id could belong to another process.
-    unsafe { libc::kill(pid as i32, if force { libc::SIGKILL } else { libc::SIGINT }) };
+    unsafe { libc::kill(-(pid as i32), if force { libc::SIGKILL } else { libc::SIGINT }) };
 }
 
 #[cfg(windows)]
@@ -193,6 +199,17 @@ mod tests {
     fn run(script: &str) -> Option<String> {
         let mut c = Command::new("sh").args(["-c", script]).stderr(Stdio::piped()).spawn().unwrap();
         wait(&mut c, Instant::now())
+    }
+
+    #[test]
+    fn closes_what_a_script_opened() {
+        use std::os::unix::process::CommandExt;
+        let mut c = Command::new("sh").args(["-c", "sleep 30; true"]).stderr(Stdio::piped()).process_group(0).spawn().unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let start = Instant::now();
+        kill(c.id(), true);
+        wait(&mut c, start);
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

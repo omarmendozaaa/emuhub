@@ -2,7 +2,7 @@
 
 # EmuHub
 
-**Tu colección retro, en una sola estantería.**
+**Tu colección retro, lista para jugar.**
 Un lanzador de código abierto para tus juegos y los emuladores que ya usas, pensado para el sofá y el mando.
 
 [Descargar](../../releases) · [Empezar](#empezar) · [Jugar con amigos](#jugar-con-amigos) · [Compilar](#compilar-desde-el-código)
@@ -13,12 +13,13 @@ Un lanzador de código abierto para tus juegos y los emuladores que ya usas, pen
 
 ---
 
-- **Tu colección a la vista.** Cada caja con la forma de su consola, favoritos, recientes, tiempo jugado y
-  búsqueda. Las portadas se descargan solas de [libretro-thumbnails](https://github.com/libretro-thumbnails)
+- **Lo último que jugaste, lo primero.** Una pantalla limpia con tus juegos en grande; el resto, en la
+  colección, por consola, favoritos o nombre. Tema claro y oscuro, según tu escritorio. Las portadas se descargan solas de [libretro-thumbnails](https://github.com/libretro-thumbnails)
   si quieres, o pones las tuyas.
 - **Los emuladores los eliges tú.** EmuHub no trae ninguno: encuentra los que tienes instalados, los añades y
   configuras cada uno en su panel.
-- **Todo con el mando.** También con teclado o ratón. Los botones en pantalla son los del mando que tengas en
+- **Todo con el mando.** Buscar, escribir, elegir carpetas y cambiar los ajustes, sin menús desplegables ni
+  ventanas. También vale el teclado o el ratón. Los botones en pantalla son los del mando que tengas en
   la mano: Xbox, PlayStation, Nintendo o teclado.
 - **Comprueba antes de jugar.** Si falta una BIOS, un firmware o el emulador, te lleva al sitio donde se arregla.
 - **Partidas en línea sin que tu amigo tenga el juego**, con [Sunshine](https://github.com/LizardByte/Sunshine)
@@ -56,6 +57,7 @@ Los busca entre tus programas, Flatpak y AppImage. El panel de cada uno tiene:
 
 - el programa, y si está listo para usar;
 - las consolas que abre. Si varios valen para una, eliges cuál se usa, y puedes cambiarlo en un juego concreto;
+- si abre los juegos a pantalla completa;
 - los argumentos, con la orden exacta que se va a ejecutar a la vista;
 - variables de entorno, carpeta de trabajo y carpeta de datos, para casos especiales;
 - su BIOS o firmware, y si es válido.
@@ -85,16 +87,17 @@ siguen en tu equipo y aparecen en la lista como los demás. Desde ahora los actu
 |---|---|---|---|
 | Moverse | Flechas | Cruceta o stick | Cruceta o stick |
 | Elegir / volver | Intro / Esc | A / B | ✕ / ○ |
-| Cambiar de consola | Q / E | LB / RB | L1 / R1 |
+| Opciones del juego | M | X | □ |
+| Favorito | F | Y | △ |
+| Cambiar de consola o de sección | Q / E | LB / RB | L1 / R1 |
 | Saltar de letra | RePág / AvPág | LT / RT | L2 / R2 |
-| Favorito | F | X | □ |
-| Jugar con amigos | J | Y | △ |
-| Opciones del juego | M | View | Share |
+| Ordenar la colección | S | View | Share |
 | Ajustes | F10 | Menu | Options |
 | Buscar | / | | |
 | Pantalla completa | F11 | | |
 
-En un mando de Nintendo, A elige y B vuelve, como en sus consolas.
+Abajo siempre se ve qué hace cada botón. Para escribir sale un teclado que se maneja con el mando; si usas el
+del equipo, escribe directamente. En un mando de Nintendo, A elige y B vuelve, como en sus consolas.
 
 ## Jugar con amigos
 
@@ -107,7 +110,7 @@ tuyos y los cierra al terminar.
 
 1. **Anfitrión**: sobre un juego, **Invitar amigos**. Elige cuántos juegan y envía el enlace o el código.
 2. **Invitado**: pulsa el enlace, o pega el código en **Unirse a una sala**. Después pulsa un botón de su mando.
-3. El anfitrión pulsa **Empezar partida** cuando estén todos. La sala se cierra sola al salir del juego.
+3. El anfitrión pulsa **Empezar** cuando estén todos. La sala se cierra sola al salir del juego.
 
 Lo que conviene saber:
 
@@ -168,8 +171,8 @@ el mismo tag: `cargo xtask dist darwin-arm64 && cargo xtask publish v0.3.0`.
 
 ## Licencias
 
-EmuHub se publica bajo licencia [MIT](LICENSE). Las tipografías Archivo e Instrument Sans, bajo la
-[SIL Open Font License](crates/app/assets/fonts). Los emuladores, Sunshine y Moonlight son programas aparte,
+EmuHub se publica bajo licencia [MIT](LICENSE). La tipografía Figtree, bajo la
+[SIL Open Font License](crates/app/assets/fonts/OFL.txt). Los emuladores, Sunshine y Moonlight son programas aparte,
 cada uno con su licencia.
 
 EmuHub no está afiliado a Nintendo, Sony, Sega ni Microsoft. Las marcas pertenecen a sus dueños.
