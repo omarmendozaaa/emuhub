@@ -123,8 +123,8 @@ sitios sale sin sala cuando tienes dos mandos o más y el juego es para varios.
 
 Lo que conviene saber:
 
-- **Cuántos juegan**: EmuHub lo sabe de casi todos los juegos conocidos; de los demás, supone los de la consola.
-  Si se equivoca, corrígelo en **Máximo** y se acordará.
+- **Cuántos juegan**: EmuHub lo sabe de miles de juegos de NES, SNES, Mega Drive y N64, y de los de PS1 si usas
+  DuckStation. De los demás supone los de la consola. Si se equivoca, corrígelo en **Máximo** y se acordará.
 - **Quién es cada jugador**: con DuckStation, PCSX2 y RetroArch, EmuHub da a cada uno el mando de su sitio, y
   con más de dos activa el multitap (en RetroArch, con los núcleos Nestopia y Snes9x). Al cerrar el juego, la
   configuración del emulador vuelve a como estaba. En los demás lo decide el orden en que se conectaron los
