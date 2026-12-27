@@ -7,7 +7,7 @@
     "legacy": { "linux": "snes9x/AppRun", "windows": "snes9x/snes9x-x64.exe" },
     "setup": {
       "config": { "windows": "{root}/snes9x.conf" },
-      "summary": "Asigna los mandos la primera vez, y juegas con el teclado cuando no hay ninguno conectado.",
+      "summary": "La primera vez asigna los mandos y elige el sonido que Windows siempre trae. Sin ningún mando conectado, juegas con el teclado.",
       "template": { "windows": "snes9x-windows.conf" }
     },
     "seats": { "snes9x": {"config": {"windows": "{root}/snes9x.conf"}, "controls": "snes9x-windows.conf"} }

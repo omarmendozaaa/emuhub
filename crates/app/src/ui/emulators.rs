@@ -1,7 +1,7 @@
 //! The user's emulators: adding one and how each is set up.
 
 use super::{*, browse::{Browse, Want}, list::Tone, settings::bios_row, write::Write};
-use emuhub_core::{Emulator, Target, catalog::{self, CUSTOM, Seats}, command, consoles::CONSOLES, launch, paths};
+use emuhub_core::{Emulator, Target, catalog::{self, CUSTOM, Seats}, command, consoles::CONSOLES, launch, paths, store};
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 fn env_text(env: &BTreeMap<String, String>) -> String {
@@ -39,18 +39,18 @@ fn change(app: &mut App, id: &str, f: impl FnOnce(&mut Emulator)) {
 
 // ---- Adding one ----
 
+/// Using a program the user has: EmuHub does not go looking for them.
 pub struct Add {
-    /// Only those for this console.
+    /// The console it is wanted for.
     console: Option<&'static str>,
     list: List,
 }
 
 #[derive(Clone)]
 enum AddKey {
-    Found(usize),
+    Choose,
+    Write,
     Known(&'static str),
-    Custom,
-    Look,
     None,
 }
 
@@ -60,60 +60,68 @@ impl Add {
     }
 }
 
+/// Takes a program in, and shows how it is set up.
+fn add(app: &mut App, console: Option<&'static str>, t: Target) {
+    let same = app.store.emulators().iter().find(|e| e.target == t).cloned();
+    let id = match same {
+        Some(mut e) => {
+            e.consoles.extend(console.filter(|c| !e.runs(c)).map(String::from));
+            let id = e.id.clone();
+            let r = app.store.set_emulator(e);
+            app.check(r).map(|_| id)
+        }
+        None => {
+            let mut e = Emulator::from_target(t);
+            e.consoles.extend(console.filter(|c| !e.runs(c)).map(String::from));
+            let r = app.store.add_emulator(e);
+            app.check(r)
+        }
+    };
+    let Some(id) = id else { return };
+    // It was chosen for this console: it is the one that opens its games.
+    if let Some(c) = console {
+        let cfg = store::ConsoleConfig { emulator: Some(id.clone()), ..app.store.console(c) };
+        let r = app.store.set_console(c, cfg);
+        app.check(r);
+    }
+    app.open(Panel::new(id));
+}
+
 impl Page for Add {
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         use AddKey as K;
-        let fits = |p: &catalog::Profile| self.console.is_none_or(|c| p.consoles.iter().any(|x| x == c));
-        let found: Vec<_> = app.system.find_all().into_iter().filter(|f| catalog::profile(&f.profile).is_some_and(fits)).collect();
-        let mut rows = vec![Row::head(K::None, "En este equipo")];
-        for (i, f) in found.iter().enumerate() {
-            let Some(p) = catalog::profile(&f.profile) else { continue };
-            let have = app.store.emulators().iter().any(|e| e.target == f.target);
-            let r = Row::new(K::Found(i), &p.name).note(format!("{} — {}", shorts(&p.consoles), f.target));
-            rows.push(if have { r.state(Tone::Ok, "Ya añadido") } else { r.value(capital(f.source.label())) });
+        let c = self.console;
+        let mut rows = vec![
+            Row::new(K::Choose, "Elegir el programa").note("Búscalo en las carpetas de este equipo. Si EmuHub lo conoce, ya sabe cómo abrir los juegos con él."),
+            Row::new(K::Write, "Escribir dónde está").note(if cfg!(target_os = "linux") { "Su ruta, su nombre o flatpak run org.ejemplo.App" } else { "Su ruta o su nombre" }),
+            Row::head(K::None, "Los que EmuHub sabe configurar"),
+        ];
+        for p in catalog::all().iter().filter(|p| c.is_none_or(|c| p.consoles.iter().any(|x| x == c))) {
+            rows.push(Row::new(K::Known(&p.id), &p.name).value(shorts(&p.consoles)).note(format!("Abre su web oficial: {}", p.site)));
         }
-        if found.is_empty() {
-            rows.push(Row::new(K::Look, if app.looking { "Buscando…" } else { "Buscar de nuevo" }).note("No se ha encontrado ninguno instalado. Instala uno, o elige abajo el que tengas en una carpeta."));
-        }
-        rows.push(Row::head(K::None, "Otros que EmuHub conoce"));
-        for p in catalog::all().iter().filter(|p| fits(p) && !found.iter().any(|f| f.profile == p.id)) {
-            rows.push(Row::new(K::Known(&p.id), &p.name).value(shorts(&p.consoles)).note("Instálalo primero, o indica dónde está si lo tienes en una carpeta."));
-        }
-        rows.push(Row::head(K::None, "Cualquier otro"));
-        rows.push(Row::new(K::Custom, "Uno que no está en la lista").note("Tú indicas el programa, sus consolas y cómo se le pasa el juego."));
         let head = Head {
-            title: self.console.map_or("Añadir emulador".into(), |c| format!("Añadir emulador de {}", console_name(c))),
-            about: "EmuHub los abre con cada juego; siguen siendo tuyos y con su configuración.".into(),
+            title: c.map_or("Usar un programa mío".into(), |c| format!("Un programa mío para {}", console_name(c))),
+            about: "Sigue siendo tuyo: EmuHub lo abre con cada juego y no lo actualiza ni lo quita.".into(),
             tile: Tile::Icon(Icon::Chip),
         };
-        let mut e = match sheet(app, ui, head, &mut self.list, &rows) {
-            Did::Ok(K::Found(i)) => {
-                let f = &found[i];
-                if let Some(e) = app.store.emulators().iter().find(|e| e.target == f.target) {
-                    let id = e.id.clone();
-                    app.open(Panel::new(id));
-                    return false;
+        match sheet(app, ui, head, &mut self.list, &rows) {
+            Did::Ok(K::Choose) => app.open(Browse::new("¿Dónde está el programa?", Want::Program, move |app, p| add(app, c, Target::chosen(p)))),
+            Did::Ok(K::Write) => app.open(Write::new("¿Dónde está el programa?", "Su ruta o su nombre. De Flatpak, escribe flatpak run y su identificador.", "", move |app, t| {
+                let t = Target::parse(t);
+                if t.resolve().is_none() {
+                    return Err("ahí no hay ningún programa que se pueda abrir".into());
                 }
-                let Some(p) = catalog::profile(&f.profile) else { return true };
-                Emulator::from_profile(p, f.target.clone())
-            }
-            Did::Ok(K::Known(id)) => match catalog::profile(id) {
-                Some(p) => Emulator::from_profile(p, Target::default()),
-                None => return true,
-            },
-            Did::Ok(K::Custom) => Emulator { consoles: self.console.map(|c| c.to_string()).into_iter().collect(), ..Emulator::custom("Mi emulador") },
-            Did::Ok(K::Look) => {
-                app.look();
-                return true;
+                add(app, c, t);
+                Ok(())
+            })),
+            Did::Ok(K::Known(id)) => {
+                if let Some(p) = catalog::profile(id) {
+                    let r = paths::open_external(p.site.as_ref());
+                    app.check(r);
+                }
             }
             Did::Other(Act::Back) => return false,
-            _ => return true,
-        };
-        e.find_cores();
-        let r = app.store.add_emulator(e);
-        if let Some(id) = app.check(r) {
-            app.open(Panel::new(id));
-            return false;
+            _ => {}
         }
         true
     }
@@ -145,7 +153,6 @@ enum Key {
     Setup,
     Remove,
     Choose,
-    Use(Target),
     WritePath,
     Site,
     Run,
@@ -173,7 +180,7 @@ impl Panel {
     fn rows(&self, app: &App, e: &Emulator, needs: &[Need]) -> Vec<Row<Key>> {
         match self.part {
             Part::Main => main_rows(app, e, needs),
-            Part::Program => program_rows(app, e),
+            Part::Program => program_rows(e),
             Part::Consoles => CONSOLES
                 .iter()
                 // What it cannot run would only be in the way.
@@ -223,20 +230,17 @@ fn main_rows(app: &App, e: &Emulator, needs: &[Need]) -> Vec<Row<Key>> {
     if !does.is_empty() {
         rows.push(Row::new(Key::Setup, "Dejar que EmuHub lo prepare").switch(e.setup).note(format!("{} El resto de su configuración no se toca.", does.join(" "))));
     }
-    rows.push(Row::new(Key::Run, "Abrir solo el emulador").note("Para cambiar sus gráficos, sus mandos y lo demás en su propia ventana."));
+    rows.push(Row::new(Key::Run, "Abrir solo el emulador").note(profile.and_then(|p| p.tip.as_deref()).unwrap_or("Para cambiar sus gráficos, sus mandos y lo demás en su propia ventana.")));
     rows.push(Row::new(Key::Part(Part::Advanced), "Avanzado").note("Nombre, argumentos, variables y carpetas."));
     rows.push(Row::new(Key::Remove, "Quitar de EmuHub").danger().note("El emulador, sus partidas y su configuración siguen en tu equipo."));
     rows
 }
 
-fn program_rows(app: &App, e: &Emulator) -> Vec<Row<Key>> {
-    let mut rows = vec![];
-    for f in e.profile().map_or(vec![], |p| app.system.find(p)) {
-        let r = Row::new(Key::Use(f.target.clone()), format!("Usar el {}", f.source.label())).note(f.target.to_string());
-        rows.push(if f.target == e.target { r.state(Tone::Ok, "En uso") } else { r });
-    }
-    rows.push(Row::new(Key::Choose, "Elegir el programa").note("Búscalo en las carpetas de este equipo."));
-    rows.push(Row::new(Key::WritePath, "Escribir dónde está").note("Su ruta, su nombre o flatpak:org.ejemplo.App"));
+fn program_rows(e: &Emulator) -> Vec<Row<Key>> {
+    let mut rows = vec![
+        Row::new(Key::Choose, "Elegir el programa").note("Búscalo en las carpetas de este equipo."),
+        Row::new(Key::WritePath, "Escribir dónde está").note("Su ruta, su nombre o flatpak run org.ejemplo.App"),
+    ];
     if let Some(p) = e.profile() {
         rows.push(Row::new(Key::Site, "Web oficial").note(format!("Abre {}", p.site)));
     }
@@ -325,13 +329,9 @@ impl Page for Panel {
                 let r = app.store.remove_emulator(&id);
                 app.check(r);
             })),
-            Did::Ok(Key::Use(t)) => {
-                change(app, &id, |e| e.target = t);
-                return false;
-            }
-            Did::Ok(Key::Choose) => app.open(Browse::new(format!("¿Dónde está {}?", e.name), Want::Program, move |app, p| change(app, &id, |e| e.target = Target::Program(p)))),
+            Did::Ok(Key::Choose) => app.open(Browse::new(format!("¿Dónde está {}?", e.name), Want::Program, move |app, p| change(app, &id, |e| e.target = Target::chosen(p)))),
             Did::Ok(Key::WritePath) => {
-                let text = "Su ruta, su nombre o flatpak:org.ejemplo.App";
+                let text = "Su ruta, su nombre o flatpak run org.ejemplo.App";
                 app.open(Write::new(format!("¿Dónde está {}?", e.name), text, e.target.to_string(), move |app, t| {
                     change(app, &id, |e| e.target = Target::parse(t));
                     Ok(())

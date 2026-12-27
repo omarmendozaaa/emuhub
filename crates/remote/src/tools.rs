@@ -1,69 +1,50 @@
-//! The programs rooms need, which the user installs: Sunshine to host and
-//! Moonlight to join.
+//! The programs rooms need: Sunshine to host and Moonlight to join. EmuHub
+//! downloads them when they are first needed; see
+//! [`emuhub_core::packages`].
 
-use emuhub_core::{Target, catalog::Find, detect::{Source, System}, paths};
+use emuhub_core::{Target, packages::Shelf, paths};
 use std::{ffi::OsString, path::{Path, PathBuf}};
 
-/// One of the programs, and where it is usually found.
+/// One of the programs.
+#[derive(Debug, PartialEq)]
 pub struct ToolInfo {
+    /// Its id among EmuHub's packages.
+    pub id: &'static str,
     pub name: &'static str,
     /// What it is for, in the settings.
     pub purpose: &'static str,
     pub website: &'static str,
-    bin: &'static str,
-    flatpak: &'static str,
-    windows: &'static [&'static str],
-    macos: &'static [&'static str],
-    /// In the package older EmuHub versions downloaded: Linux, Windows.
-    legacy: [&'static str; 2],
 }
 
 pub static SUNSHINE: ToolInfo = ToolInfo {
+    id: "sunshine",
     name: "Sunshine",
-    purpose: "Para crear salas: comparte el juego desde este equipo.",
+    purpose: "Para abrir salas: comparte tu pantalla con tus amigos.",
     website: "https://app.lizardbyte.dev/Sunshine/",
-    bin: "sunshine",
-    flatpak: "dev.lizardbyte.app.Sunshine",
-    windows: &["Sunshine/sunshine.exe"],
-    macos: &[],
-    legacy: ["sunshine/usr/bin/sunshine", "sunshine/Sunshine/sunshine.exe"],
 };
 
 pub static MOONLIGHT: ToolInfo = ToolInfo {
+    id: "moonlight",
     name: "Moonlight",
-    purpose: "Para unirte a salas: recibe el juego de otro equipo.",
+    purpose: "Para entrar en las salas de tus amigos: recibe su pantalla.",
     website: "https://moonlight-stream.org",
-    bin: "moonlight",
-    flatpak: "com.moonlight_stream.Moonlight",
-    windows: &["Moonlight Game Streaming/Moonlight.exe"],
-    macos: &["Moonlight.app/Contents/MacOS/Moonlight"],
-    legacy: ["moonlight/AppRun", "moonlight/Moonlight.exe"],
 };
 
 impl ToolInfo {
-    /// Finds the program: the one the user chose, or else an installed one.
-    pub fn find(&self, chosen: &str, system: &System) -> Option<Tool> {
+    /// The program: the one the user chose, or else EmuHub's.
+    pub fn find(&self, chosen: &str) -> Option<Tool> {
+        self.find_in(chosen, &Shelf::ours())
+    }
+
+    fn find_in(&self, chosen: &str, shelf: &Shelf) -> Option<Tool> {
         if !chosen.trim().is_empty() {
             let target = Target::parse(chosen);
             return target.resolve().map(|_| Tool { target, root: None });
         }
-        let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
-        let find = Find {
-            bins: vec![self.bin.into(), format!("{}-qt", self.bin)],
-            flatpak: Some(self.flatpak.into()),
-            appimage: Some(self.bin.into()),
-            windows: own(self.windows),
-            macos: own(self.macos),
-        };
-        let legacy = self.legacy[cfg!(windows) as usize];
-        let (target, source) = system.locate(&find, Some(legacy)).into_iter().next()?;
-        // The unpacked AppImages of older versions look for their files from
-        // the folder they were unpacked in.
-        let root = match &target {
-            Target::Program(p) if source == Source::Legacy => p.ancestors().nth(Path::new(legacy).components().count() - 1),
-            _ => None,
-        };
-        Some(Tool { root: root.map(Path::to_path_buf), target })
+        // An unpacked AppImage looks for its files from the folder it was
+        // unpacked in.
+        let root = shelf.folder(self.id).join("squashfs-root");
+        Some(Tool { target: Target::Program(shelf.program(self.id)?), root: Some(root).filter(|r| r.is_dir()) })
     }
 }
 
@@ -167,10 +148,13 @@ mod tests {
         let args = |c: tokio::process::Command| {
             c.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
         };
-        let sh = SUNSHINE.find("sh", &System::default()).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let none = Shelf::at(d.path());
+        assert_eq!(SUNSHINE.find_in("", &none), None);
+        let sh = SUNSHINE.find_in("sh", &none).unwrap();
         let c = sh.command(&["a.conf"], &[("CONFIGURATION_DIRECTORY", Path::new("/d"))], Some(Path::new("/d"))).unwrap();
         assert_eq!(args(c), "a.conf");
-        assert_eq!(SUNSHINE.find("/no/hay", &System::default()), None);
+        assert_eq!(SUNSHINE.find_in("/no/hay", &none), None);
         assert!(sh.moonlight_settings().unwrap().ends_with("Moonlight Game Streaming Project/Moonlight.conf"));
         let pak = Tool { target: Target::Flatpak("a.b.C".into()), root: None };
         assert!(pak.moonlight_settings().unwrap().ends_with(".var/app/a.b.C/config/Moonlight Game Streaming Project/Moonlight.conf"));

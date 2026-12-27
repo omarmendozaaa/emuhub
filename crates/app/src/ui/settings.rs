@@ -1,13 +1,14 @@
-//! Settings: emulators, folders, rooms and how EmuHub looks.
+//! Settings: programs, folders, rooms and how EmuHub looks.
 
 use super::{*, browse::{Browse, Want}, list::{Tone, noted}, write::Write};
 use crate::updates::{VERSION, updater};
 use emuhub_core::{Console, Emulator, consoles::CONSOLES, launch, migrate, paths, store::{self, Buttons, Theme}};
-use emuhub_remote::{self as remote, MOONLIGHT, SUNSHINE, ToolInfo};
+use emuhub_remote as remote;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
-    Emulators,
+    Addons,
     Games,
     Friends,
     Look,
@@ -15,7 +16,7 @@ pub enum Section {
 }
 
 const SECTIONS: [(Section, &str); 5] = [
-    (Section::Emulators, "Emuladores"),
+    (Section::Addons, "Complementos"),
     (Section::Games, "Juegos y BIOS"),
     (Section::Friends, "Jugar con amigos"),
     (Section::Look, "Aspecto y sonido"),
@@ -33,14 +34,14 @@ pub struct Settings {
 #[derive(Clone)]
 enum Key {
     None,
-    AddEmulator,
-    Emulator(String),
+    Addon(addons::Open),
+    AddFolder,
+    Folder(PathBuf),
     Scan,
     Covers,
     Console(&'static Console),
     Name,
     Quality,
-    Tool(&'static ToolInfo),
     Server,
     Password,
     ServerHelp,
@@ -128,7 +129,10 @@ impl Page for Settings {
             }
         }
         let rows = match SECTIONS[self.at].0 {
-            Section::Emulators => emulators(app),
+            Section::Addons => {
+                app.refresh_packages();
+                addons::rows(app).into_iter().map(|r| r.map(Key::Addon)).collect()
+            }
             Section::Games => games(app),
             Section::Friends => friends(app),
             Section::Look => look(app),
@@ -156,27 +160,21 @@ impl Page for Settings {
     }
 }
 
-fn emulators(app: &App) -> Vec<Row<Key>> {
-    let all = app.store.emulators();
-    let mut rows = vec![Row::new(Key::AddEmulator, "Añadir emulador").note("EmuHub no trae ninguno: usa los que tengas instalados, cada uno con sus propios ajustes.")];
-    rows.extend(all.iter().map(|e| {
-        let consoles = emulators::shorts(&e.consoles);
-        let r = Row::new(Key::Emulator(e.id.clone()), &e.name);
-        match e.problem(None) {
-            None => r.state(Tone::Ok, "Listo").note(consoles),
-            Some(why) => r.state(Tone::Bad, "Necesita atención").note(why),
-        }
-    }));
-    rows
-}
-
 fn games(app: &App) -> Vec<Row<Key>> {
     let games = app.store.games();
     let scan = Row::new(Key::Scan, if app.scanning { "Buscando juegos…" } else { "Buscar juegos ahora" });
     let mut rows = vec![
+        Row::new(Key::AddFolder, "Añadir una carpeta").note("Con juegos de cualquier consola: EmuHub reconoce de cuál es cada uno."),
         scan.note("Mira otra vez en las carpetas de cada consola. EmuHub solo lee los juegos: no los mueve ni los cambia."),
         Row::new(Key::Covers, "Descargar portadas").switch(app.store.settings().auto_covers).note("Busca la caja de cada juego en la colección de libretro. Las que elijas tú no se cambian."),
     ];
+    if !app.store.folders().is_empty() {
+        rows.push(Row::head(Key::None, "Tus carpetas"));
+    }
+    for d in app.store.folders() {
+        let r = Row::new(Key::Folder(d.clone()), d.file_name().map_or_else(|| d.to_string_lossy(), |n| n.to_string_lossy()));
+        rows.push(if d.is_dir() { r.value("Quitar").note(d.to_string_lossy()) } else { r.state(Tone::Bad, "No se encuentra").note(format!("{} ya no existe o su disco no está conectado", d.display())) });
+    }
     let mut maker = "";
     for c in CONSOLES {
         if maker != c.maker {
@@ -186,9 +184,11 @@ fn games(app: &App) -> Vec<Row<Key>> {
         let n = games.iter().filter(|g| g.console == c.id).count();
         let e = app.store.console_emulator(c.id);
         let r = Row::new(Key::Console(c), c.name);
-        rows.push(if app.store.console(c.id).rom_dirs.is_empty() {
-            r.value("Sin carpeta").note("Elige dónde guardas sus juegos.")
-        } else if let Some(why) = e.map_or(Some(format!("No hay ningún emulador de {}", c.short)), |e| e.problem(Some(c.id))) {
+        rows.push(if n == 0 {
+            r.value("Sin juegos").note("Aquí también puedes elegir una carpeta solo para esta consola.")
+        } else if e.is_none() {
+            r.state(Tone::Warn, format!("{} sin emulador", human::count(n, "juego", "juegos"))).note("Se prepara al abrir uno de ellos, o en Complementos.")
+        } else if let Some(why) = e.and_then(|e| e.problem(Some(c.id))) {
             r.state(Tone::Bad, "Necesita atención").note(why)
         } else if launch::requirements(c.id, e).iter().any(|r| !r.1.ok && r.1.blocks) {
             r.state(Tone::Warn, "Falta la BIOS").note("Los archivos de sistema de la consola, que tienes que sacar de la tuya.")
@@ -206,11 +206,7 @@ fn friends(app: &App) -> Vec<Row<Key>> {
     let mut rows = vec![
         Row::new(Key::Name, "Tu nombre").value(name).note("Así te ve quien te invita cuando entras en su sala."),
         Row::new(Key::Quality, "Calidad al unirte").pick(["720p", "1080p"], s.remote_hd as usize).note("En 1080p se ve mejor, pero necesita una conexión más rápida."),
-        Row::head(Key::None, "Los programas que hacen falta"),
     ];
-    for t in [&SUNSHINE, &MOONLIGHT] {
-        rows.push(tool_state(app, t, Row::new(Key::Tool(t), t.name)).note(t.purpose));
-    }
     rows.extend([
         Row::head(Key::None, "Para jugar por internet"),
         Row::new(Key::Server, "Servidor").value(if s.remote_server.is_empty() { "Ninguno" } else { &s.remote_server }).note("Pone en contacto los dos equipos; el juego va directo de uno a otro. En la misma red no hace falta. Solo lo necesita quien crea la sala."),
@@ -218,25 +214,6 @@ fn friends(app: &App) -> Vec<Row<Key>> {
         Row::new(Key::ServerHelp, "Cómo tener tu servidor gratis").note("Abre la guía en el navegador."),
     ]);
     rows
-}
-
-fn tool_state<K>(app: &App, t: &ToolInfo, row: Row<K>) -> Row<K> {
-    let own = own_tool(app, t);
-    if t.name == SUNSHINE.name && remote::host_supported().is_err() {
-        return row.state(Tone::Warn, "No disponible aquí");
-    }
-    match t.find(&own, &app.system) {
-        Some(_) => row.state(Tone::Ok, "Encontrado"),
-        None if app.looking => row.value("Buscando…"),
-        None if own.is_empty() => row.state(Tone::Warn, "No está instalado"),
-        None => row.state(Tone::Bad, "No se encuentra"),
-    }
-}
-
-/// The program the user chose, if they did.
-fn own_tool(app: &App, t: &ToolInfo) -> String {
-    let s = app.store.settings();
-    if t.name == SUNSHINE.name { s.sunshine.clone() } else { s.moonlight.clone() }
 }
 
 fn look(app: &App) -> Vec<Row<Key>> {
@@ -280,9 +257,19 @@ fn about(app: &App) -> Vec<Row<Key>> {
         update,
         Row::new(Key::News, "Novedades").note("Abre la página de versiones en el navegador."),
         Row::new(Key::Data, "Carpeta de datos").note(format!("La biblioteca, los ajustes y las portadas están en {}", paths::config_dir().display())),
-        Row::new(Key::None, "Licencias").note("EmuHub es software libre (MIT). No incluye emuladores, juegos ni BIOS. Portadas de libretro-thumbnails. Letra Figtree (SIL Open Font License)."),
+        Row::new(Key::None, "Licencias").note("EmuHub es software libre (MIT). No incluye juegos, BIOS ni programas de otros: los que instalas en Complementos bajan de sus autores y tienen su propia licencia. Portadas de libretro-thumbnails. Letra Figtree (SIL Open Font License)."),
         Row::new(Key::Quit, "Salir de EmuHub").danger(),
     ]
+}
+
+/// Asks how guests' friends see this player.
+pub fn write_name(app: &App) -> Write {
+    let now = app.store.settings().remote_name.clone();
+    let page = Write::new("Tu nombre", "Así te ve quien te invita cuando entras en su sala.", now, |app, t| {
+        app.change_settings(|s| s.remote_name = t.into());
+        Ok(())
+    });
+    page.hint(remote::default_name())
 }
 
 /// Does what was chosen in any of the sections.
@@ -292,26 +279,21 @@ fn apply(app: &mut App, did: Did<Key>) {
         app.check(r);
     };
     match did {
-        Did::Ok(Key::AddEmulator) => app.open(emulators::Add::new(None)),
-        Did::Ok(Key::Emulator(id)) => app.open(emulators::Panel::new(id)),
+        Did::Ok(Key::Addon(a)) => a.go(app),
+        Did::Ok(Key::AddFolder) => app.ask_folder(),
+        Did::Ok(Key::Folder(d)) => app.open(game::Ask::new("¿Quitar esta carpeta?", format!("{}. Sus juegos dejarán de aparecer; los archivos no se tocan.", d.display()), "Quitar", move |app| {
+            let r = app.store.remove_folder(&d);
+            app.check(r);
+            app.scan(false);
+        })),
         Did::Ok(Key::Scan) => app.scan(true),
         Did::Set(Key::Covers, on) => {
             app.change_settings(|s| s.auto_covers = on == 1);
             app.fetch_covers();
         }
         Did::Ok(Key::Console(c)) => app.open(ConsolePage::new(c)),
-        Did::Ok(Key::Name) => {
-            let now = app.store.settings().remote_name.clone();
-            app.open(
-                Write::new("Tu nombre", "Así te ve quien te invita cuando entras en su sala.", now, |app, t| {
-                    app.change_settings(|s| s.remote_name = t.into());
-                    Ok(())
-                })
-                .hint(remote::default_name()),
-            );
-        }
+        Did::Ok(Key::Name) => app.open(write_name(app)),
         Did::Set(Key::Quality, i) => app.change_settings(|s| s.remote_hd = i == 1),
-        Did::Ok(Key::Tool(t)) => app.open(ToolPage { t, list: List::default() }),
         Did::Ok(Key::Server) => {
             let now = app.store.settings().remote_server.clone();
             let page = Write::new("Servidor para jugar por internet", "Viaja dentro de cada invitación: tus amigos no tienen que configurar nada.", now, |app, t| {
@@ -361,6 +343,7 @@ enum ConsoleKey {
     Dir(usize),
     Emulator,
     Setup(String),
+    Install(String),
     AddEmulator,
     Bios(usize),
     None,
@@ -396,7 +379,10 @@ impl Page for ConsolePage {
                 Some(why) => r.state(Tone::Bad, "Necesita atención").note(why),
             });
         } else {
-            rows.push(Row::new(K::AddEmulator, format!("Añadir un emulador de {}", c.short)).note("Ninguno de los tuyos abre juegos de esta consola."));
+            if let Some(p) = app.installs.list.for_console(c.id) {
+                rows.push(Row::new(K::Install(p.id.clone()), format!("Instalar {}", p.name)).value(human::mb(p.here().map_or(0, |b| b.bytes()))).note("EmuHub lo baja de su web oficial y lo deja configurado."));
+            }
+            rows.push(Row::new(K::AddEmulator, "Usar un programa mío"));
         }
         let needs = launch::requirements(c.id, used.as_ref());
         if !needs.is_empty() {
@@ -434,6 +420,7 @@ impl Page for ConsolePage {
                 app.check(r);
             }
             Did::Ok(K::Setup(id)) => app.open(emulators::Panel::new(id)),
+            Did::Ok(K::Install(id)) => addons::Open::Package(id).go(app),
             Did::Ok(K::AddEmulator) => app.open(emulators::Add::new(Some(c.id))),
             Did::Ok(K::Bios(i)) => {
                 let r = paths::open_folder(&needs[i].0.dir());
@@ -454,53 +441,4 @@ pub(super) fn bios_row<K>(key: K, (r, st): &(&'static emuhub_core::requirements:
     }
     let own = e.filter(|_| !st.blocks).map_or(String::new(), |e| format!(" Si {} ya la tiene, no hace falta.", e.name));
     row.state(if st.blocks { Tone::Bad } else { Tone::Warn }, "Falta").note(format!("Ponla en la carpeta que se abre aquí. {}{own}", r.hint))
-}
-
-/// A program for playing with friends.
-struct ToolPage {
-    t: &'static ToolInfo,
-    list: List,
-}
-
-#[derive(Clone)]
-enum ToolKey {
-    State,
-    Get,
-    Choose,
-    Forget,
-    Look,
-}
-
-impl Page for ToolPage {
-    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        use ToolKey as K;
-        let t = self.t;
-        let own = own_tool(app, t);
-        let found = t.find(&own, &app.system);
-        let state = tool_state(app, t, Row::new(K::State, "Estado"));
-        let why = if t.name == SUNSHINE.name { remote::host_supported().err().map(|e| format!("{e:#}")) } else { None };
-        let mut rows = vec![state.note(why.or_else(|| found.as_ref().map(|f| f.target.to_string())).unwrap_or(own.clone()))];
-        if found.is_none() {
-            rows.push(Row::new(K::Get, format!("Descargar {}", t.name)).note(format!("Abre {}", t.website)));
-        }
-        rows.push(Row::new(K::Look, if app.looking { "Buscando…" } else { "Buscar de nuevo" }));
-        rows.push(Row::new(K::Choose, "Elegir programa").note("Si lo tienes en una carpeta donde EmuHub no lo encuentra."));
-        if !own.is_empty() {
-            rows.push(Row::new(K::Forget, "Usar el que se encuentre").note(format!("Ahora se usa {own}")));
-        }
-        let head = Head { title: t.name.into(), about: t.purpose.into(), tile: Tile::Icon(Icon::Friends) };
-        let set = move |app: &mut App, v: String| app.change_settings(|s| *(if t.name == SUNSHINE.name { &mut s.sunshine } else { &mut s.moonlight }) = v);
-        match sheet(app, ui, head, &mut self.list, &rows) {
-            Did::Ok(K::Get) => {
-                let r = paths::open_external(t.website.as_ref());
-                app.check(r);
-            }
-            Did::Ok(K::Look | K::State) => app.look(),
-            Did::Ok(K::Choose) => app.open(Browse::new(format!("¿Dónde está {}?", t.name), Want::Program, move |app, p| set(app, p.to_string_lossy().into()))),
-            Did::Ok(K::Forget) => set(app, String::new()),
-            Did::Other(Act::Back) => return false,
-            _ => {}
-        }
-        true
-    }
 }

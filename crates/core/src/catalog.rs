@@ -107,7 +107,7 @@ pub enum Seats {
 #[derive(Debug, Deserialize)]
 pub struct Snes9xSeats {
     pub config: PerOs,
-    /// Seed whose only section has the buttons of the first gamepad.
+    /// Seed whose first section has the buttons of the first gamepad.
     pub controls: String,
 }
 

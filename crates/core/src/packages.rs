@@ -1,7 +1,8 @@
 //! The programs EmuHub can put in place by itself: an emulator for each
 //! console and what rooms need. None travels with EmuHub: each one is
 //! downloaded from its authors' own releases when the user asks for it, and
-//! kept in a folder of EmuHub's.
+//! kept in a folder of EmuHub's. A few need a part of Windows that not every
+//! computer has; its own installer puts it there, with the user's permission.
 //!
 //! What there is to download is a list, in `data/packages.json`. Projects
 //! take old files down, so the list can be renewed without a new EmuHub:
@@ -9,7 +10,7 @@
 //! which file is the current one: the programs, and where each may come
 //! from, are the ones this EmuHub was built with.
 
-use crate::{catalog, download, paths, update};
+use crate::{admin::{self, Answer}, catalog, download, paths, update};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap, BTreeSet}, fs, io, path::{Component, Path, PathBuf}, sync::LazyLock};
@@ -63,6 +64,9 @@ pub struct Build {
     /// The consoles it is the one for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consoles: Vec<String>,
+    /// Other packages it does not open without.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
     /// What its environment needs to start on any computer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
@@ -81,8 +85,9 @@ pub enum Format {
     /// Unpacked as well: running it whole needs FUSE, which not every system
     /// has.
     AppImage,
-    /// The installer of a driver, which is run and not kept.
-    Driver,
+    /// Something of the system's, with its own installer, which is run and
+    /// not kept.
+    Installer,
 }
 
 impl Build {
@@ -130,10 +135,41 @@ impl List {
         self.packages.iter().find(|p| p.id == id)
     }
 
+    /// The packages these need and this computer does not have, and then
+    /// these: the system may ask for permission, and the user is there now.
+    pub fn with_needs<'a>(&'a self, ids: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+        let ids: Vec<&str> = ids.into_iter().collect();
+        let needs = ids.iter().filter_map(|id| self.get(id)?.here()).flat_map(|b| &b.needs).map(String::as_str);
+        let mut all: Vec<&str> = vec![];
+        for id in needs.filter(|id| !system_has(id)).chain(ids.iter().copied()) {
+            if !all.contains(&id) {
+                all.push(id);
+            }
+        }
+        all
+    }
+
     /// The emulator EmuHub would install here for a console.
     pub fn for_console(&self, console: &str) -> Option<&Package> {
         self.packages.iter().find(|p| p.here().is_some_and(|b| b.consoles.iter().any(|c| c == console)))
     }
+}
+
+/// The id of Microsoft's runtime, which many programs for Windows expect to
+/// find there.
+pub const RUNTIME: &str = "vcredist";
+
+/// Whether the system already has one of the packages with an installer.
+/// Those EmuHub does not know how to look for are taken as missing.
+pub fn system_has(id: &str) -> bool {
+    let Some(windows) = std::env::var_os("SystemRoot").filter(|_| cfg!(windows) && id == RUNTIME) else { return false };
+    let dir = PathBuf::from(windows).join("System32");
+    ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll"].iter().all(|f| dir.join(f).is_file())
+}
+
+/// Installs Microsoft's runtime from its downloaded installer.
+pub fn install_runtime(installer: &Path) -> Result<Answer> {
+    admin::install(installer, "VC_redist.x64.exe", "/install /quiet /norestart", || system_has(RUNTIME))
 }
 
 /// Brings the list from EmuHub's repository (`https://github.com/x/y`) and
@@ -358,7 +394,7 @@ fn unpack(file: &Path, format: Format, to: &Path) -> Result<()> {
         Format::Zip => unzip(file, to),
         Format::SevenZip => un7z(file, to),
         Format::AppImage => unappimage(file, to),
-        Format::Driver => bail!("un controlador no se desempaqueta"),
+        Format::Installer => bail!("un instalador no se desempaqueta"),
     }
 }
 
@@ -443,6 +479,7 @@ mod tests {
             format: Format::Zip,
             program: "app/emu".into(),
             consoles: vec!["snes".into()],
+            needs: vec![],
             env: BTreeMap::new(),
         };
         let builds = BTreeMap::from([(update::platform(), build)]);
@@ -456,9 +493,11 @@ mod tests {
         for p in &l.packages {
             for (platform, b) in &p.builds {
                 let what = format!("{} {platform}", p.id);
-                assert!(b.url.starts_with(&p.from) && p.from.starts_with("https://github.com/"), "{what}");
+                let owners = ["https://github.com/", "https://download.visualstudio.microsoft.com/download/pr/"];
+                assert!(b.url.starts_with(&p.from) && owners.iter().any(|o| p.from.starts_with(o)), "{what}");
+                assert!(b.needs.iter().all(|n| l.get(n).is_some_and(|n| n.builds[platform].format == Format::Installer)), "{what}");
                 assert!(b.bytes() > 0 && (b.sha256.len() == 64) == (b.size > 0), "{what}");
-                assert!((b.format == Format::Driver) == b.program.is_empty() && inside(Path::new(&b.program)), "{what}");
+                assert!((b.format == Format::Installer) == b.program.is_empty() && inside(Path::new(&b.program)), "{what}");
                 assert_eq!(b.format == Format::AppImage, platform.starts_with("linux") && b.url.to_lowercase().ends_with(".appimage"), "{what}");
                 for c in &b.consoles {
                     let profile = catalog::profile(&p.id).unwrap_or_else(|| panic!("{what}: sin perfil"));
@@ -472,6 +511,29 @@ mod tests {
             all.sort();
             assert_eq!(all, ["dc", "gb", "gba", "n64", "nes", "ps1", "ps2", "ps3", "psp", "snes"], "{platform}");
         }
+    }
+
+    #[test]
+    fn needs_go_first() {
+        let l = &*BUILT_IN;
+        let got = l.with_needs(["mgba", "pcsx2", "duckstation", "pcsx2"]);
+        let runtime = got.first() == Some(&RUNTIME);
+        assert_eq!(&got[runtime as usize..], ["mgba", "pcsx2", "duckstation"]);
+        assert_eq!(runtime, cfg!(windows) && !system_has(RUNTIME));
+    }
+
+    /// Takes it away and puts it back: only for CI.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "cambia el sistema"]
+    fn real_runtime() {
+        let d = tempfile::tempdir().unwrap();
+        let file = Shelf::at(d.path()).download(BUILT_IN.get(RUNTIME).unwrap(), &mut |_| true).unwrap();
+        println!("antes: {}", system_has(RUNTIME));
+        let gone = admin::install(&file, "VC_redist.x64.exe", "/uninstall /quiet /norestart", || !system_has(RUNTIME));
+        println!("al quitarlo: {gone:?}, queda: {}", system_has(RUNTIME));
+        println!("al ponerlo: {:?}", install_runtime(&file).unwrap());
+        assert!(system_has(RUNTIME));
     }
 
     #[test]
@@ -557,7 +619,7 @@ mod tests {
         let s = Shelf::at(d.path());
         let mut bad = vec![];
         for p in BUILT_IN.packages.iter().filter(|p| p.here().is_some()) {
-            let r = if p.here().unwrap().format == Format::Driver { s.download(p, &mut |_| true) } else { s.install(p, &mut |_| true) };
+            let r = if p.here().unwrap().format == Format::Installer { s.download(p, &mut |_| true) } else { s.install(p, &mut |_| true) };
             println!("{} {}: {r:?}", p.name, p.version);
             bad.extend(r.err().map(|e| format!("{}: {e:#}", p.name)));
             // Little room in CI.

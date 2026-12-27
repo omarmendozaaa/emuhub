@@ -65,7 +65,13 @@ impl Guest {
                 false => PairRelay::start(Ipv4Addr::LOCALHOST, addr, port, &name).await.ok(),
             };
             let with = if relay.is_some() { format!("127.0.0.1:{port}") } else { host.clone() };
-            let out = run(&opts.moonlight, &["pair", &with, "--pin", &invite.pin], 45).await;
+            let pair = ["pair", &with, "--pin", &invite.pin];
+            let out = tokio::select! {
+                out = run(&opts.moonlight, &pair, 45) => out,
+                // Once paired it only waits for someone to press OK: there is
+                // no need to.
+                _ = noted(&opts.moonlight, &id) => None,
+            };
             drop(relay);
             // Moonlight exits with 0 either way, so ask the host.
             if !paired(&opts.moonlight, &host).await {
@@ -138,6 +144,29 @@ async fn run(t: &Tool, args: &[&str], seconds: u64) -> Option<Vec<u8>> {
 async fn paired(t: &Tool, host: &str) -> bool {
     let out = run(t, &["list", host], 12).await.unwrap_or_default();
     String::from_utf8_lossy(&out).lines().any(|l| l.trim() == APP)
+}
+
+/// Waits until Moonlight has written down that it paired with a room, where
+/// it can be told.
+async fn noted(t: &Tool, id: &str) {
+    let Some(file) = t.moonlight_settings() else { return std::future::pending().await };
+    loop {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if tokio::fs::read_to_string(&file).await.is_ok_and(|s| knows(&s, id)) {
+            // It may still be writing something else.
+            return tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+    }
+}
+
+/// Whether Moonlight's settings have the certificate of a room, which it
+/// only keeps once paired.
+fn knows(settings: &str, id: &str) -> bool {
+    let hosts = settings.lines().map(str::trim).filter_map(|l| l.split_once('\\'));
+    let is = |x: &str| x.strip_prefix("uuid=").is_some_and(|u| u.eq_ignore_ascii_case(id));
+    let has = |x: &str| x.strip_prefix("srvcert=").is_some_and(|c| c.contains("CERTIFICATE"));
+    let ids: Vec<&str> = hosts.clone().filter(|h| is(h.1)).map(|h| h.0).collect();
+    hosts.into_iter().any(|h| ids.contains(&h.0) && has(h.1))
 }
 
 /// Keeps the end of a program's output.
@@ -281,6 +310,14 @@ mod tests {
         // The rest move up.
         let before = file(&(room(1, "AAAA") + &mine(2) + &room(3, "CCCC") + &room(4, "BBBB")), 4);
         assert_eq!(without_old_rooms(&before, "BBBB").unwrap(), file(&(mine(1) + &room(2, "BBBB")), 2));
+    }
+
+    #[test]
+    fn notices_the_pairing() {
+        let host = |n: usize, id: &str, cert: &str| format!("{n}\\hostname=EmuHub\n{n}\\srvcert={cert}\n{n}\\uuid={id}\n");
+        let cert = "@ByteArray(-----BEGIN CERTIFICATE-----)";
+        let text = format!("{GENERAL}[hosts]\n{}{}size=2\n", host(1, "AAAA", "@ByteArray()"), host(2, "BBBB", cert));
+        assert!(knows(&text, "bbbb") && !knows(&text, "aaaa") && !knows(&text, "cccc"));
     }
 
     #[test]

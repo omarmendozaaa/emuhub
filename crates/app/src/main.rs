@@ -7,6 +7,7 @@ mod game;
 mod glyphs;
 mod images;
 mod input;
+mod installs;
 mod report;
 mod room;
 mod seats;

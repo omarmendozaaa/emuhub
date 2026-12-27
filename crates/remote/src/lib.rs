@@ -5,6 +5,7 @@
 //! Everything public here blocks; the work runs on a runtime of its own.
 
 mod audio;
+mod gamepads;
 mod guest;
 mod host;
 mod invite;
@@ -16,6 +17,7 @@ mod signal;
 mod tools;
 mod tunnel;
 
+pub use gamepads::{DRIVER, allow_gamepads, gamepads_ready};
 pub use guest::{Guest, GuestOptions};
 pub use host::{Host, HostEvent, HostOptions, host_supported};
 pub use invite::Invite;

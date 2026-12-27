@@ -14,7 +14,8 @@ const BACKUP: &str = ".antes-de-sala";
 
 fn setup(e: &Emulator) -> Option<(&'static Setup, PathBuf)> {
     let s = e.profile()?.setup.as_ref()?;
-    Some((s, PathBuf::from(e.expand(s.config.here()?)))).filter(|_| e.setup)
+    let config = s.config.here()?;
+    e.setup.then(|| (s, PathBuf::from(e.expand(config))))
 }
 
 fn backup(config: &std::path::Path) -> PathBuf {
@@ -400,7 +401,7 @@ mod tests {
         let mine = "[Controls\\Win]\nJoypad1:A = V\nJoypad1Turbo:A = Z\nJoypad2:Up = I\n[Otra]\nJoypad1:A = 1\n";
         let one = for_snes9x(s, mine, &[Pad(2)]).unwrap();
         let c = section(&one, "Controls\\Win");
-        for l in ["Joypad1:Enabled = TRUE", "Joypad1:Up = (J2)POV Up", "Joypad1:B = (J2)Button 0", "Joypad1Turbo:A = Z", "Joypad2:Enabled = FALSE"] {
+        for l in ["Joypad1:Enabled = TRUE", "Joypad1:Up = (J2)POV Up", "Joypad1:B = (J2)Button 0", "Joypad1:Left+Up = (J2)POV Up Left", "Joypad1Turbo:A = Z", "Joypad2:Enabled = FALSE"] {
             assert!(c.contains(&l), "{l}\n{one}");
         }
         assert!(!c.contains(&"Joypad1:A = V") && !c.contains(&"Joypad2:Up = I") && section(&one, "Otra") == ["Joypad1:A = 1"]);

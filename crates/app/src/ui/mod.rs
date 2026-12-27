@@ -2,6 +2,7 @@
 //! time, a name in large, what can be chosen, and what each button does.
 //! Everything moves by [`Act`]s, so a gamepad reaches all of it.
 
+pub mod addons;
 pub mod browse;
 pub mod collection;
 mod draw;
@@ -14,6 +15,8 @@ pub mod rooms;
 pub mod search;
 pub mod seats;
 pub mod settings;
+pub mod setup;
+pub mod steps;
 mod strip;
 pub mod write;
 

@@ -6,6 +6,7 @@
 //! [`emulator`] holds the ones the user has with their settings, and
 //! [`launch`] turns a game plus an emulator into a command to run.
 
+pub mod admin;
 pub mod catalog;
 pub mod command;
 pub mod consoles;

@@ -129,6 +129,13 @@ fn fetch(url: &str, part: &Path, size: u64, progress: &mut dyn FnMut(u64) -> boo
 /// The size and SHA-256 GitHub gives now for a file of a release, for the
 /// projects that publish every version at the same address.
 pub fn published(url: &str) -> Result<(u64, String)> {
+    let from = release(url).context("no se sabe la suma de comprobación del archivo")?;
+    // GitHub answers few questions an hour to each address, and a whole
+    // neighbourhood may share one. The web page does not have that limit.
+    from_api(&from).or_else(|e| from_page(&from, url).with_context(|| format!("{e:#}"))).context("no se pudo saber cuál es la versión actual")
+}
+
+fn from_api([owner, repo, tag, name]: &[&str; 4]) -> Result<(u64, String)> {
     #[derive(serde::Deserialize)]
     struct Release {
         assets: Vec<Asset>,
@@ -139,18 +146,33 @@ pub fn published(url: &str) -> Result<(u64, String)> {
         size: u64,
         digest: Option<String>,
     }
-    let (api, name) = release_api(url).context("no se sabe la suma de comprobación del archivo")?;
-    let r: Release = serde_json::from_slice(&get(&api, 4 << 20).context("no se pudo preguntar a GitHub por la versión actual")?)?;
-    let a = r.assets.into_iter().find(|a| a.name == name).with_context(|| format!("{name} ya no está publicado"))?;
-    let sha = a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).context("GitHub no da la suma de comprobación del archivo")?;
+    let r: Release = serde_json::from_slice(&get(&format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}"), 4 << 20)?)?;
+    let a = r.assets.into_iter().find(|a| a.name == *name).with_context(|| format!("{name} ya no está publicado"))?;
+    let sha = a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).context("GitHub no da su suma de comprobación")?;
     Ok((a.size, sha.to_string()))
 }
 
-/// Where GitHub describes the release a file is in, and the file's name.
-fn release_api(url: &str) -> Option<(String, &str)> {
+fn from_page([owner, repo, tag, name]: &[&str; 4], url: &str) -> Result<(u64, String)> {
+    let page = get(&format!("https://github.com/{owner}/{repo}/releases/expanded_assets/{tag}"), 4 << 20)?;
+    let sha = digest_in(&String::from_utf8_lossy(&page), name).with_context(|| format!("{name} ya no está publicado"))?;
+    Ok((size(url)?, sha))
+}
+
+/// The checksum the page of a release shows next to a file.
+fn digest_in(page: &str, name: &str) -> Option<String> {
+    let after = page.split_once(&format!("/{name}\""))?.1;
+    // Before the next file.
+    let own = after.split("/releases/download/").next()?;
+    let sha = own.split_once("sha256:")?.1.get(..64)?;
+    sha.bytes().all(|b| b.is_ascii_hexdigit()).then(|| sha.to_string())
+}
+
+/// The parts of the address of a file of a release: owner, repository, tag
+/// and name.
+fn release(url: &str) -> Option<[&str; 4]> {
     let parts: Vec<&str> = url.strip_prefix("https://github.com/")?.split('/').collect();
     let [owner, repo, "releases", "download", tag, name] = parts[..] else { return None };
-    Some((format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}"), name))
+    Some([owner, repo, tag, name])
 }
 
 /// The size of a file that is not going to be downloaded.
@@ -176,10 +198,26 @@ pub(crate) mod tests {
     use std::{io::{BufRead, BufReader}, net::TcpListener};
 
     #[test]
-    fn asks_the_right_release() {
-        let url = "https://github.com/a/b/releases/download/latest/c.AppImage";
-        assert_eq!(release_api(url), Some(("https://api.github.com/repos/a/b/releases/tags/latest".into(), "c.AppImage")));
-        assert_eq!(release_api("https://github.com/a/b/archive/c.zip"), None);
+    fn checksums_that_change() {
+        assert_eq!(release("https://github.com/a/b/releases/download/latest/c.AppImage"), Some(["a", "b", "latest", "c.AppImage"]));
+        assert_eq!(release("https://github.com/a/b/archive/c.zip"), None);
+        let (x, y) = ("a".repeat(64), "b".repeat(64));
+        let row = |name: &str, sha: &str| format!(r#"<a href="/a/b/releases/download/latest/{name}"><span>{name}</span></a><clipboard-copy value="{sha}">"#);
+        let page = [row("c-arm.AppImage", &format!("sha256:{x}")), row("c.AppImage", &format!("sha256:{y}")), row("sin.zip", ""), row("d.zip", &format!("sha256:{x}"))].concat();
+        assert_eq!((digest_in(&page, "c.AppImage"), digest_in(&page, "d.zip")), (Some(y), Some(x)));
+        assert_eq!((digest_in(&page, "sin.zip"), digest_in(&page, "no.zip")), (None, None));
+    }
+
+    /// Run in CI, where GitHub can be asked.
+    #[test]
+    #[ignore = "pregunta a GitHub"]
+    fn real_checksums() {
+        let url = "https://github.com/stenzek/duckstation/releases/download/latest/DuckStation-x64.AppImage";
+        let from = release(url).unwrap();
+        let (page, api) = (from_page(&from, url), from_api(&from));
+        println!("{page:?} {api:?}");
+        // It may be published again in between, or the API be busy.
+        assert!(page.unwrap().0 > 1 << 20);
     }
 
     /// A tiny HTTP server: `f` gets the path and the Range start.

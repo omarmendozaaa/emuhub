@@ -22,14 +22,11 @@ const TOO_SOON: Duration = Duration::from_secs(5);
 const LAST_WORDS: usize = 4096;
 
 impl App {
-    pub fn refused(&mut self, r: Refusal) {
-        self.fail(&r);
-        // To where it is solved.
-        if let Refusal::Setup { console, .. } = r && let Some(c) = emuhub_core::console(&console) {
-            match self.store.console_emulator(&console) {
-                None => self.open(ui::emulators::Add::new(Some(c.id))),
-                Some(_) => self.open(ui::settings::ConsolePage::new(c)),
-            }
+    /// A game that cannot start: to where it is solved, if it can be.
+    fn refused(&mut self, game: &Game, r: Refusal) {
+        match r {
+            Refusal::Setup { .. } => self.open(ui::setup::Missing::new(game.id.clone())),
+            Refusal::Other(_) => self.fail(r),
         }
     }
 
@@ -47,7 +44,7 @@ impl App {
         }
         // Now, and not when everybody is waiting.
         match launch::can_play(&game, e) {
-            Err(r) => self.refused(r),
+            Err(r) => self.refused(&game, r),
             Ok(e) => {
                 let decides = prepare::seats_players(e);
                 self.open(ui::seats::SeatsPage::new(game, limits, max, (!decides).then(|| e.name.clone())));
@@ -71,7 +68,7 @@ impl App {
             move |app: &mut App| {
                 (app.launching, app.opening) = (false, None);
                 match (ready, emulator) {
-                    (Err(r), _) => app.refused(r),
+                    (Err(r), _) => app.refused(&game, r),
                     (Ok(run), Some(e)) => {
                         if let Err(err) = app.start(&game, run, e, seats) {
                             app.fail(format!("{err:#}"));
@@ -88,6 +85,8 @@ impl App {
         let seated = seats.is_some() && prepare::seats_players(&e);
         if let Some(max) = seats.filter(|_| seated) {
             prepare::apply_seats(&e, &game.console, &self.seats.players(max), &mut run).map_err(|e| e.context("no se pudo dar a cada jugador su mando"))?;
+        } else {
+            prepare::use_device(&e, self.seats.own_pads() > 0)?;
         }
         let emulator = e.clone();
         let restore = move || {

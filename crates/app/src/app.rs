@@ -1,10 +1,10 @@
 //! The application: what is open, what is running and what happens in the
 //! background.
 
-use crate::{game::Running, glyphs::Glyphs, images::Images, input::Input, room::Room, seats::Seats, single::Instance, sound::{Player, Sound}, theme, ui::{self, Page, browse::{Browse, Want}}, updates::Updates};
+use crate::{game::Running, glyphs::Glyphs, images::Images, input::Input, installs::Installs, room::Room, seats::Seats, single::Instance, sound::{Player, Sound}, theme, ui::{self, Page, browse::{Browse, Want}}, updates::Updates};
 use eframe::egui::{self, Context, RawInput, ViewportCommand};
-use emuhub_core::{Game, Settings, Store, covers::Fetcher, detect::System, links, requirements, scan, store::Theme};
-use std::{fmt::Display, path::PathBuf, sync::{Arc, mpsc}, thread, time::{Duration, Instant}};
+use emuhub_core::{Game, Settings, Store, covers::Fetcher, links, requirements, scan, store::Theme};
+use std::{fmt::Display, path::PathBuf, sync::mpsc, thread, time::{Duration, Instant}};
 
 /// Something a background thread wants done with the application.
 type Task = Box<dyn FnOnce(&mut App) + Send>;
@@ -40,9 +40,8 @@ pub struct App {
     pub tasks: Tasks,
     rx: mpsc::Receiver<Task>,
     pub store: Store,
-    /// What is installed; empty until it has been looked at.
-    pub system: Arc<System>,
-    pub looking: bool,
+    /// The programs EmuHub puts in place.
+    pub installs: Installs,
     pub input: Input,
     pub glyphs: Glyphs,
     pub images: Images,
@@ -67,6 +66,10 @@ pub struct App {
     pub room: Room,
     pub updates: Updates,
     pub scanning: bool,
+    /// Discs that do not say of which console they are.
+    pub unknown: Vec<PathBuf>,
+    /// The user has just come back to this window.
+    back: bool,
     /// Covers found and wanted, while they download.
     pub covers: Option<(usize, usize)>,
     /// What the desktop prefers, where the window system does not say.
@@ -102,8 +105,7 @@ impl App {
             ctx,
             rx,
             store,
-            system: Arc::default(),
-            looking: false,
+            installs: Installs::default(),
             glyphs: Glyphs::Keyboard,
             pages: vec![],
             toasts: vec![],
@@ -112,6 +114,8 @@ impl App {
             opening: None,
             room: Room::None,
             scanning: false,
+            unknown: vec![],
+            back: false,
             covers: None,
             desktop_dark: false,
             dark: None,
@@ -132,7 +136,6 @@ impl App {
                 log::warn!("enlaces de sala: {e:#}");
             }
         });
-        app.look();
         app.scan(false);
         app.watch_updates();
         if let Some(l) = link {
@@ -203,19 +206,11 @@ impl App {
         }
     }
 
-    /// Looks for installed emulators and programs.
-    pub fn look(&mut self) {
-        if std::mem::replace(&mut self.looking, true) {
-            return;
-        }
+    /// Notes the colours of the desktop, which may have changed.
+    fn look_at_desktop(&self) {
         self.spawn(|| {
-            let s = Arc::new(System::read());
             let dark = theme::desktop_is_dark();
-            move |app: &mut App| {
-                app.system = s;
-                app.desktop_dark = dark;
-                app.looking = false;
-            }
+            move |app: &mut App| app.desktop_dark = dark
         });
     }
 
@@ -235,18 +230,16 @@ impl App {
         }
         let plan = self.store.scan_plan();
         self.spawn(move || {
-            let found: Vec<_> = plan.into_iter().map(|(c, dirs)| (c.id, dirs.clone(), scan::scan(c, &dirs))).collect();
+            let found = scan::all(&plan);
             move |app: &mut App| {
                 app.scanning = false;
-                for (id, dirs, games) in found {
-                    // Folders changed meanwhile will be scanned again.
-                    if app.store.console(id).rom_dirs == dirs {
-                        let r = app.store.replace_games(id, games);
-                        app.check(r);
-                    } else {
-                        app.scan(false);
-                    }
+                // Folders changed meanwhile: what was found is not all.
+                if app.store.scan_plan() != plan {
+                    return app.scan(asked);
                 }
+                let r = app.store.replace_all(found.games);
+                app.check(r);
+                app.unknown = found.unknown;
                 app.library_changed();
                 if asked {
                     match app.store.games().len() {
@@ -366,7 +359,7 @@ impl App {
     }
 
     pub fn open_settings(&mut self, section: ui::settings::Section) {
-        self.look();
+        self.look_at_desktop();
         self.open(ui::settings::Settings::new(section));
     }
 
@@ -378,6 +371,7 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
+        self.back |= raw.events.contains(&egui::Event::WindowFocused(true));
         let writing = self.writing();
         self.input.collect(raw, writing, &mut self.seats);
         self.glyphs = self.input.glyphs(self.store.settings().buttons);
@@ -401,6 +395,10 @@ impl eframe::App for App {
             if screen.x < crate::SIZE[0] || screen.y < crate::SIZE[1] + 100.0 {
                 self.ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
             }
+        }
+        // From putting the first games in their folder.
+        if std::mem::take(&mut self.back) && self.home.empty() && self.running.is_none() {
+            self.scan(false);
         }
         // The desktop may go dark meanwhile.
         self.apply_settings();
