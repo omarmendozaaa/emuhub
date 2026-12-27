@@ -111,7 +111,7 @@ impl Page for Browse {
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         let mut rows = vec![];
         if self.want == Want::Folder && self.dir.is_some() {
-            rows.push(Row::new(Key::This, "Elegir esta carpeta").note("Se buscan juegos aquí y en sus subcarpetas."));
+            rows.push(Row::new(Key::This, "Elegir esta carpeta").note("Se mira aquí y en sus subcarpetas."));
         }
         rows.extend(self.rows.iter().enumerate().map(|(i, f)| {
             let r = Row::new(Key::Entry(i), &f.name);

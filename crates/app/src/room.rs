@@ -3,7 +3,7 @@
 
 use crate::{app::App, sound::Sound, ui};
 use emuhub_core::paths;
-use emuhub_remote::{self as remote, Cancel, Guest, GuestOptions, Host, HostEvent, HostOptions, MOONLIGHT, SUNSHINE};
+use emuhub_remote::{self as remote, Cancel, Guest, GuestOptions, Host, HostEvent, HostOptions, MOONLIGHT, SUNSHINE, Tool};
 use std::{path::PathBuf, sync::{Arc, Mutex}, thread, time::Duration};
 
 /// The open room, shared with the thread that starts it.
@@ -22,6 +22,8 @@ pub struct HostRoom {
     /// What to send to the guests; empty while the room is opening.
     pub code: String,
     pub warnings: Vec<String>,
+    /// Guests play, and not only watch.
+    pub gamepads: bool,
     slot: HostSlot,
     cancel: Cancel,
 }
@@ -84,16 +86,14 @@ fn session_dir() -> PathBuf {
 }
 
 impl App {
-    /// Why this computer cannot open rooms, if it cannot.
-    pub fn cannot_host(&self) -> Option<String> {
-        if let Err(e) = remote::host_supported() {
-            return Some(format!("{e:#}"));
-        }
-        SUNSHINE.find(&self.store.settings().sunshine, &self.system).is_none().then(|| "Para crear salas necesitas Sunshine: instálalo o indica dónde está en Ajustes › Jugar con amigos".into())
+    /// The program that shares this screen, if there is one.
+    pub fn sunshine(&self) -> Option<Tool> {
+        SUNSHINE.find(&self.store.settings().sunshine)
     }
 
-    pub fn cannot_join(&self) -> Option<String> {
-        MOONLIGHT.find(&self.store.settings().moonlight, &self.system).is_none().then(|| "Para unirte a salas necesitas Moonlight: instálalo o indica dónde está en Ajustes › Jugar con amigos".into())
+    /// The program that shows a friend's screen, if there is one.
+    pub fn moonlight(&self) -> Option<Tool> {
+        MOONLIGHT.find(&self.store.settings().moonlight)
     }
 
     /// Goes to the room of this computer, opening it if there is none. It may
@@ -103,20 +103,23 @@ impl App {
             return;
         }
         if !self.room.hosting() {
-            if let Some(why) = self.cannot_host() {
-                self.fail(why);
-                return self.open_settings(ui::settings::Section::Friends);
+            if let Err(e) = remote::host_supported() {
+                return self.fail(format!("{e:#}"));
             }
-            self.open_room();
+            if self.sunshine().is_none() || !remote::gamepads_ready() {
+                return self.open(ui::rooms::FirstRoom::new(game));
+            }
+            self.open_room(true);
         }
         self.open(ui::rooms::RoomPage::new(game));
     }
 
-    /// Opens the room: this screen starts being shared.
-    fn open_room(&mut self) {
-        let Some(sunshine) = SUNSHINE.find(&self.store.settings().sunshine, &self.system) else { return };
+    /// Opens the room: this screen starts being shared. Without gamepads,
+    /// guests only watch.
+    pub fn open_room(&mut self, gamepads: bool) {
+        let Some(sunshine) = self.sunshine() else { return };
         let (cancel, slot) = (Cancel::new(), HostSlot::default());
-        self.room = Room::Host(HostRoom { code: String::new(), warnings: vec![], slot: slot.clone(), cancel: cancel.clone() });
+        self.room = Room::Host(HostRoom { code: String::new(), warnings: vec![], gamepads, slot: slot.clone(), cancel: cancel.clone() });
         self.seats.open_room();
 
         let settings = self.store.settings();
@@ -125,7 +128,7 @@ impl App {
         let mine = cancel.clone();
         thread::spawn(move || {
             let host = Host::start(
-                HostOptions { sunshine, dir: session_dir(), server, on_event: Box::new(move |e| events.send(move |app| app.room_event(e))) },
+                HostOptions { sunshine, dir: session_dir(), server, gamepads, on_event: Box::new(move |e| events.send(move |app| app.room_event(e))) },
                 &cancel,
             );
             let host = match host {
@@ -207,8 +210,8 @@ impl App {
         let code = code.trim().to_string();
         remote::Invite::decode(&code).map_err(|e| format!("{e:#}"))?;
         let s = self.store.settings();
-        let Some(moonlight) = MOONLIGHT.find(&s.moonlight, &self.system) else {
-            return Err(self.cannot_join().unwrap_or_default());
+        let Some(moonlight) = MOONLIGHT.find(&s.moonlight) else {
+            return Err("falta Moonlight".into());
         };
         let name = match remote::clean_name(&s.remote_name) {
             n if n.is_empty() => remote::default_name(),
@@ -228,6 +231,8 @@ impl App {
                 });
             };
             let guest = Guest::join(&code, GuestOptions { moonlight, hd, name, status: Box::new(status) }, &cancel);
+            // To try again from there.
+            let out = guest.is_err() && !cancel.is_cancelled();
             let end = match guest {
                 Err(_) if cancel.is_cancelled() => None,
                 Err(e) => Some(format!("{e:#}")),
@@ -258,6 +263,9 @@ impl App {
                 app.room = Room::None;
                 app.input.mute(false);
                 app.show_window();
+                if out {
+                    app.ask_link(code);
+                }
                 if let Some(e) = end {
                     app.fail(e);
                 }

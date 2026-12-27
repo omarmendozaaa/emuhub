@@ -1,12 +1,13 @@
-//! What EmuHub knows about each emulator: how to find it, how to launch it
-//! and where it keeps its files. It is only knowledge: the emulators
-//! themselves are installed by the user.
+//! What EmuHub knows about each emulator: how to recognise it, how to launch
+//! it and where it keeps its files. It is only knowledge: the ones EmuHub can
+//! install by itself are in [`crate::packages`].
 //!
 //! The descriptions are in `data/catalog.json`. Their templates may use
 //! `{rom}`, `{core}`, `{data}` (the emulator's own data folder), `{root}`
 //! (the folder of its program), `{home}`, `{documents}`, `{xdgconfig}` and
 //! `{xdgdata}`.
 
+use crate::Target;
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -33,20 +34,26 @@ impl PerOs {
     }
 }
 
-/// How to recognise an emulator that is already on this computer.
+#[cfg(test)]
+impl PerOs {
+    fn every(&self) -> Vec<&String> {
+        match self {
+            PerOs::All(s) => vec![s],
+            PerOs::Each { linux, windows, macos } => [linux, windows, macos].into_iter().flatten().collect(),
+        }
+    }
+}
+
+/// How to recognise an emulator in a program the user points at.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Find {
-    /// Programs to look up in `PATH`.
+    /// The names of its program, without `.exe`.
     pub bins: Vec<String>,
     /// Flatpak application id.
     pub flatpak: Option<String>,
     /// Lower-case start of an AppImage's file name.
     pub appimage: Option<String>,
-    /// Programs under the usual install folders, or full paths.
-    pub windows: Vec<String>,
-    /// Programs under the Applications folders.
-    pub macos: Vec<String>,
 }
 
 /// An emulator that installs a firmware package once rather than reading
@@ -64,13 +71,13 @@ pub struct Firmware {
 /// straight away and gamepads work.
 #[derive(Debug, Deserialize)]
 pub struct Setup {
-    /// The emulator's INI file.
-    pub config: String,
+    /// The emulator's configuration file.
+    pub config: PerOs,
     /// What this does, in words for the user.
     pub summary: String,
     /// Seed for a config that does not exist yet: one the emulator did not
     /// create would lack all of its defaults.
-    pub template: Option<String>,
+    pub template: Option<PerOs>,
     /// `[section, key, value]` written on every launch.
     #[serde(default)]
     pub settings: Vec<[String; 3]>,
@@ -92,6 +99,16 @@ pub enum Seats {
     Ini(IniSeats),
     /// In a second config that RetroArch reads after its own.
     RetroArch(RetroArchSeats),
+    /// In Snes9x's own file on Windows, where each player has one device,
+    /// either the keyboard or a gamepad.
+    Snes9x(Snes9xSeats),
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Snes9xSeats {
+    pub config: PerOs,
+    /// Seed whose first section has the buttons of the first gamepad.
+    pub controls: String,
 }
 
 /// An INI file with a section of bindings for each gamepad.
@@ -139,6 +156,8 @@ pub struct Profile {
     pub find: Find,
     /// Its program inside the package EmuHub versions up to 0.2 downloaded.
     pub legacy: Option<PerOs>,
+    /// What the user has to know before playing with it.
+    pub tip: Option<String>,
     pub data: Option<PerOs>,
     /// Where it reads each BIOS from; validated files are copied there.
     #[serde(default)]
@@ -155,6 +174,19 @@ impl Profile {
     /// Launch arguments that suit most people.
     pub fn default_args(&self) -> &str {
         self.args.here().unwrap_or("{rom}")
+    }
+
+    /// Whether a program is this emulator, by its name.
+    pub fn recognises(&self, t: &Target) -> bool {
+        match t {
+            Target::Flatpak(id) => self.find.flatpak.as_ref() == Some(id),
+            Target::Program(path) => {
+                let file = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                let stem = file.strip_suffix(".exe").or(file.strip_suffix(".app")).unwrap_or(&file);
+                self.find.bins.iter().any(|b| b.to_lowercase() == stem)
+                    || (file.ends_with(".appimage") && self.find.appimage.as_ref().is_some_and(|a| file.starts_with(a)))
+            }
+        }
     }
 
     /// The part of its arguments that asks for full screen, if any.
@@ -182,12 +214,22 @@ pub fn profile(id: &str) -> Option<&'static Profile> {
     CATALOG.iter().find(|p| p.id == id)
 }
 
+/// The emulator a program is, if EmuHub knows it.
+pub fn recognise(t: &Target) -> Option<&'static Profile> {
+    CATALOG.iter().find(|p| p.recognises(t))
+}
+
 /// Contents of a file in `data/seeds`.
 pub(crate) fn seed(name: &str) -> &'static str {
     match name {
         "duckstation.ini" => include_str!("../data/seeds/duckstation.ini"),
         "duckstation-controls.ini" => include_str!("../data/seeds/duckstation-controls.ini"),
+        "mesen-linux.json" => include_str!("../data/seeds/mesen-linux.json"),
+        "mesen-windows.json" => include_str!("../data/seeds/mesen-windows.json"),
+        "pcsx2.ini" => include_str!("../data/seeds/pcsx2.ini"),
+        "pcsx2-controls.ini" => include_str!("../data/seeds/pcsx2-controls.ini"),
         "rmg-controls.cfg" => include_str!("../data/seeds/rmg-controls.cfg"),
+        "snes9x-windows.conf" => include_str!("../data/seeds/snes9x-windows.conf"),
         _ => panic!("unknown seed {name}"),
     }
 }
@@ -213,15 +255,30 @@ mod tests {
             for r in reqs {
                 assert!(REQUIREMENTS.iter().any(|x| x.id == r), "{}: {r}", p.id);
             }
-            for s in p.setup.iter().flat_map(|s| [&s.template, &s.controls, &s.profiles]).flatten() {
-                assert!(!seed(s).is_empty());
+            let seeds = p.setup.iter().flat_map(|s| [s.template.as_ref().map(PerOs::every), s.controls.as_ref().map(|s| vec![s]), s.profiles.as_ref().map(|s| vec![s])]);
+            for s in seeds.flatten().flatten() {
+                assert!(!seed(s).is_empty() && (!s.ends_with(".json") || serde_json::from_str::<serde_json::Value>(seed(s)).is_ok()), "{s}");
             }
             match &p.seats {
                 Some(Seats::Ini(s)) => assert!(seed(&s.controls).contains("SDL-0/") && s.sections.len() == 2 && s.multitap.sections.len() == 4, "{}", p.id),
                 Some(Seats::RetroArch(s)) => assert!(s.multitap.keys().all(|c| p.cores.values().flatten().any(|x| x == c)), "{}", p.id),
+                Some(Seats::Snes9x(s)) => assert!(seed(&s.controls).contains("(J0)"), "{}", p.id),
                 None => {}
             }
         }
+    }
+
+    #[test]
+    fn recognises_programs() {
+        let is = |t: Target| recognise(&t).map(|p| p.id.as_str());
+        for (file, want) in [
+            ("/x/pcsx2-qt.exe", Some("pcsx2")), ("/x/pcsx2-v2.8.2-linux-appimage-x64-Qt.AppImage", Some("pcsx2")), ("/x/PPSSPPWindows64.exe", Some("ppsspp")),
+            ("/Applications/DuckStation.app", Some("duckstation")), ("/x/duckstation-qt-x64-ReleaseLTCG.exe", Some("duckstation")), ("dolphin-emu", Some("dolphin")),
+            ("/x/snes9x-x64.exe", Some("snes9x")), ("/x/notepad.exe", None), ("", None),
+        ] {
+            assert_eq!(is(Target::Program(file.into())), want, "{file}");
+        }
+        assert_eq!(is(Target::Flatpak("org.ppsspp.PPSSPP".into())), Some("ppsspp"));
     }
 
     #[test]

@@ -4,10 +4,10 @@
 //! shipped, or a command the user typed. Both become emulators in the new
 //! list. The package they downloaded stays on the disk and keeps working.
 
-use crate::{catalog, command, detect, emulator::{Emulator, Target}, store::{ConsoleConfig, Data, Settings, VERSION, unique_id}};
+use crate::{catalog, command, emulator::{Emulator, Target}, paths, store::{ConsoleConfig, Data, Settings, VERSION, unique_id}};
 use anyhow::Result;
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -20,7 +20,8 @@ struct OldConsole {
 /// The emulator each console came with.
 const BUNDLED: [(&str, &str); 5] = [("snes", "snes9x"), ("n64", "rmg"), ("ps1", "duckstation"), ("ps2", "pcsx2"), ("ps3", "rpcs3")];
 
-pub(crate) fn from_v1(mut json: serde_json::Value, system: &detect::System) -> Result<Data> {
+/// `packages` is where those versions left theirs.
+pub(crate) fn from_v1(mut json: serde_json::Value, packages: &Path) -> Result<Data> {
     let consoles: BTreeMap<String, OldConsole> = serde_json::from_value(json["consoles"].take()).unwrap_or_default();
     let mut settings: Settings = serde_json::from_value(json["settings"].take()).unwrap_or_default();
     (settings.remote_server, settings.remote_key) = split_server_key(&settings.remote_server, &settings.remote_key);
@@ -31,7 +32,7 @@ pub(crate) fn from_v1(mut json: serde_json::Value, system: &detect::System) -> R
         ..Data::default()
     };
     for (id, old) in consoles {
-        let emulator = if old.emulator == "bundled" { bundled(&id, system) } else { from_command(&id, &old.command) };
+        let emulator = if old.emulator == "bundled" { bundled(&id, packages) } else { from_command(&id, &old.command) };
         let emulator = emulator.map(|e| add(&mut data.emulators, e, &id));
         data.consoles.insert(id, ConsoleConfig { emulator, rom_dirs: old.rom_dirs.unwrap_or_default() });
     }
@@ -53,12 +54,15 @@ fn add(list: &mut Vec<Emulator>, mut e: Emulator, console: &str) -> String {
     list[list.len() - 1].id.clone()
 }
 
-/// The emulator EmuHub had downloaded for a console, or another copy of it.
-fn bundled(console: &str, system: &detect::System) -> Option<Emulator> {
+/// The emulator EmuHub had downloaded for a console, from the newest of its
+/// complete packages.
+fn bundled(console: &str, packages: &Path) -> Option<Emulator> {
     let p = catalog::profile(BUNDLED.iter().find(|(c, _)| *c == console)?.1)?;
-    let found = system.find(p);
-    let best = found.iter().find(|f| f.source == detect::Source::Legacy).or(found.first())?;
-    Some(Emulator::from_profile(p, best.target.clone()))
+    let program = p.legacy.as_ref()?.here()?;
+    let mut all: Vec<PathBuf> = std::fs::read_dir(packages).ok()?.flatten().map(|e| e.path()).filter(|d| d.join(".complete").is_file()).collect();
+    all.sort();
+    let found = all.into_iter().rev().map(|d| d.join(program)).find(|p| paths::is_program(p))?;
+    Some(Emulator::from_profile(p, Target::Program(found)))
 }
 
 /// Turns a typed command into an emulator, recognising the ones in the
@@ -81,37 +85,18 @@ fn from_command(console: &str, cmd: &str) -> Option<Emulator> {
         cores.insert(console.to_string(), PathBuf::from(&args[i + 1]));
         args[i + 1] = "{core}".into();
     }
-    let known = catalog::all().iter().find(|p| p.consoles.iter().any(|c| c == console) && recognises(p, &target));
-    let mut e = match known {
-        Some(p) => Emulator::from_profile(p, target),
-        None => {
-            let name = match &target {
-                Target::Program(p) => p.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-                Target::Flatpak(id) => id.rsplit('.').next().unwrap_or(id).to_string(),
-            };
-            Emulator { target, ..Emulator::custom(&name) }
-        }
-    };
+    let known = catalog::recognise(&target).is_some_and(|p| p.consoles.iter().any(|c| c == console));
+    let mut e = Emulator::from_target(target);
+    if !known {
+        // It may be one EmuHub knows, for a console it does not know it for.
+        e.profile = catalog::CUSTOM.into();
+    }
     e.args = args.iter().map(|a| command::quote(a)).collect::<Vec<_>>().join(" ");
     e.consoles = vec![console.to_string()];
     e.cores = cores;
     // Older versions left the settings of the user's own emulators alone.
     e.setup = false;
     Some(e)
-}
-
-fn recognises(p: &catalog::Profile, t: &Target) -> bool {
-    match t {
-        Target::Flatpak(id) => p.find.flatpak.as_ref() == Some(id),
-        Target::Program(path) => {
-            let file = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-            let stem = file.strip_suffix(".exe").unwrap_or(&file);
-            let windows = p.find.windows.iter().filter_map(|w| w.rsplit('/').next());
-            p.find.bins.iter().any(|b| b.to_lowercase() == stem)
-                || windows.into_iter().any(|w| w.to_lowercase() == file)
-                || (file.ends_with(".appimage") && p.find.appimage.as_ref().is_some_and(|a| file.starts_with(a)))
-        }
-    }
 }
 
 /// Takes the key out of a server address that still carries it as `?key=…`,
@@ -170,7 +155,15 @@ mod tests {
                        "coverRev": 1732000000000000000i64, "favorite": true, "addedAt": 1, "lastPlayed": 2, "playSeconds": 3, "cover": "/c/abc.png"}]
         });
         std::fs::write(d.path().join("library.json"), old.to_string()).unwrap();
-        let s = Store::open_in(d.path(), detect::System::default).unwrap();
+        // The package of the first PlayStation is still there.
+        let duck = d.path().join("emulators/v2/duckstation/AppRun");
+        std::fs::create_dir_all(duck.parent().unwrap()).unwrap();
+        std::fs::write(&duck, "").unwrap();
+        std::fs::set_permissions(&duck, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::write(d.path().join("emulators/v2/.complete"), "").unwrap();
+        let s = Store::open_in(d.path()).unwrap();
+        #[cfg(target_os = "linux")]
+        assert_eq!(s.console_emulator("ps1").unwrap().target, Target::Program(duck));
         let g = s.game("abc").unwrap();
         assert!(g.favorite && g.play_seconds == 3 && g.cover == Some("/c/abc.png".into()));
         assert!(!s.settings().minimize_on_launch && s.settings().remote_hd && s.settings().sounds);
@@ -191,13 +184,13 @@ mod tests {
 
         // Opening it again changes nothing.
         let n = s.emulators().len();
-        assert_eq!(Store::open_in(d.path(), detect::System::default).unwrap().emulators().len(), n);
+        assert_eq!(Store::open_in(d.path()).unwrap().emulators().len(), n);
     }
 
     #[test]
     fn a_library_without_games() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("library.json"), r#"{"version":1,"settings":{},"consoles":{},"games":null}"#).unwrap();
-        assert!(Store::open_in(d.path(), detect::System::default).unwrap().games().is_empty());
+        assert!(Store::open_in(d.path()).unwrap().games().is_empty());
     }
 }

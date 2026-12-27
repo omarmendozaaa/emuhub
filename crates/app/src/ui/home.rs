@@ -41,29 +41,101 @@ impl Home {
         self.docked = false;
     }
 
+    /// Whether there is nothing to play yet.
+    pub fn empty(&self) -> bool {
+        self.total == 0
+    }
+
+    /// How many tiles there are to choose from.
+    fn tiles(&self) -> usize {
+        if self.empty() { WAYS } else { self.games.len() + 1 }
+    }
+
     pub fn current(&self) -> Option<&Game> {
         self.games.get(self.strip.at)
     }
 }
 
-/// What is left to set up before there is something to play.
-fn first_step(app: &App) -> (&'static str, &'static str, Icon) {
-    if app.store.emulators().is_empty() {
-        ("Añade tu primer emulador", "EmuHub abre tus juegos con los emuladores que ya tienes en este equipo.", Icon::Plus)
-    } else if app.scanning {
-        ("Buscando juegos…", "", Icon::Folder)
-    } else {
-        ("Elige dónde están tus juegos", "Indica la carpeta de cada consola. EmuHub solo los lee: no los mueve ni los cambia.", Icon::Folder)
+/// The ways to start, while there are no games.
+const WAYS: usize = 3;
+
+/// Something to start with: its icon, its name and what it means.
+type Way = (Icon, &'static str, String);
+
+/// What to say to someone without games, and what to offer them. It is not
+/// the same once their consoles are ready.
+fn ways(app: &App) -> (&'static str, String, [Way; WAYS]) {
+    let friend = (Icon::Friends, "Entrar a la sala de un amigo", "Pega su enlace. El juego lo pone él: tú solo necesitas un mando.".to_string());
+    if app.scanning && !app.store.folders().is_empty() {
+        return ("Buscando juegos…", String::new(), cards(friend));
+    }
+    let folder = setup::games_dir();
+    if app.store.emulators().is_empty() || !folder.is_dir() {
+        return ("¿Qué quieres hacer?", "EmuHub prepara lo que haga falta. No necesitas tener nada instalado.".into(), cards(friend));
+    }
+    let about = format!("Cópialos en la carpeta de cada consola, dentro de {}. EmuHub los encuentra solo.", human::path(&folder));
+    let open = (Icon::Folder, "Abrir la carpeta de juegos", "Hay una dentro para cada consola que preparaste.".into());
+    ("Ya solo faltan tus juegos", about, [open, (Icon::Pad, "Elegir otra carpeta", "Si ya los tienes en otro sitio de este equipo.".into()), friend])
+}
+
+fn cards(friend: Way) -> [Way; WAYS] {
+    [
+        (Icon::Folder, "Jugar mis juegos", "Elige tu carpeta. EmuHub reconoce de qué consola es cada juego.".into()),
+        friend,
+        (Icon::Plus, "Todavía no tengo juegos", "Elige tus consolas y te mostramos dónde poner tus copias.".into()),
+    ]
+}
+
+/// Does what one of them says.
+fn start(app: &mut App, at: usize) {
+    match ways(app).2[at].1 {
+        "Jugar mis juegos" | "Elegir otra carpeta" => app.ask_folder(),
+        "Todavía no tengo juegos" => app.open(setup::Consoles::default()),
+        "Abrir la carpeta de juegos" => {
+            let r = emuhub_core::paths::open_folder(&setup::games_dir());
+            app.check(r);
+        }
+        _ => app.ask_code(),
     }
 }
 
-fn open_first_step(app: &mut App) {
-    app.look();
-    if app.store.emulators().is_empty() {
-        app.open(emulators::Add::new(None));
-    } else {
-        app.open_settings(settings::Section::Games);
+/// Draws the ways to start. Returns where they end and the one clicked.
+fn draw_ways(ui: &Ui, ways: &[Way; WAYS], area: Rect, at: Option<usize>) -> (f32, Option<usize>) {
+    let c = pal(ui.ctx());
+    let gap = 22.0;
+    let w = (area.width() - gap * 2.0) / WAYS as f32;
+    let h = area.height().min(268.0);
+    let small = h < 200.0 || w < 280.0;
+    let (pad, side) = if small { (18.0, 40.0) } else { (28.0, 56.0) };
+    let texts = ways.each_ref().map(|(_, name, about)| {
+        let about = lines(ui.painter(), about, theme::text(if small { 15.0 } else { 17.0 }), c.muted, w - pad * 2.0, 3);
+        (lines(ui.painter(), name, theme::strong(if small { 18.0 } else { 23.0 }), c.text, w - pad * 2.0, 2), about)
+    });
+    // The explanations only where there is room for all of them.
+    let whole = texts.iter().all(|(n, a)| pad * 2.0 + side + 18.0 + n.size().y + a.size().y <= h);
+    let mut clicked = None;
+    for (i, ((what, name, _), (text, about))) in ways.iter().zip(texts).enumerate() {
+        let r = Rect::from_min_size(pos2(area.left() + i as f32 * (w + gap), area.top()), vec2(w, h));
+        let resp = press(ui, r, ("way", i), name);
+        let p = ui.painter();
+        p.rect_filled(r, 26.0, c.panel);
+        if at == Some(i) {
+            resp.request_focus();
+            ring(p, r, 26.0);
+        }
+        let tile = Rect::from_min_size(r.min + Vec2::splat(pad), Vec2::splat(side));
+        p.rect_filled(tile, side * 0.3, if i == 0 { c.accent } else { c.soft });
+        icon(p, tile.center(), side * 0.52, *what, if i == 0 { Color32::WHITE } else { c.text }, 1.8);
+        let low = if whole { about.size().y + 6.0 } else { 0.0 };
+        p.galley(pos2(r.left() + pad, r.bottom() - pad - low - text.size().y), text, c.text);
+        if whole {
+            p.galley(pos2(r.left() + pad, r.bottom() - pad - about.size().y), about, c.muted);
+        }
+        if resp.clicked() {
+            clicked = Some(i);
+        }
     }
+    (area.top() + h, clicked)
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -75,34 +147,37 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let side = (m.height() - 236.0).clamp(96.0, 312.0);
     let spare = (m.height() - side - 68.0 - 24.0 - 76.0).max(0.0);
     let top = m.top() + spare * 0.3;
-    let (name, detail, icon) = match &game {
-        Some(g) => (g.title.clone(), about(g), Icon::Grid),
-        None if app.home.total > 0 => ("Colección".into(), human::count(app.home.total, "juego", "juegos"), Icon::Grid),
-        None => {
-            let s = first_step(app);
-            (s.0.into(), s.1.into(), s.2)
-        }
+    let empty = app.home.empty().then(|| ways(app));
+    let (name, detail) = match (&game, &empty) {
+        (Some(g), _) => (g.title.clone(), about(g)),
+        (_, Some(w)) => (w.0.into(), w.1.clone()),
+        _ => ("Colección".into(), human::count(app.home.total, "juego", "juegos")),
     };
     let y = title(ui, pos2(m.left(), top), m.width(), &name, &detail) + 22.0;
 
     let mut strip = std::mem::take(&mut app.home.strip);
     let here = !app.home.docked;
-    let clicked = strip.show(ui, pos2(m.left(), y), side, games.len() + 1, here, |ui, i, r| match games.get(i) {
-        Some(g) => {
-            cover(app, ui.painter(), g, r);
-            g.title.clone()
-        }
-        None => {
-            blank(ui.painter(), r, icon);
-            if app.home.total > 0 {
+    let mut end = y + side;
+    let clicked = if let Some(w) = &empty {
+        let (low, clicked) = draw_ways(ui, &w.2, Rect::from_min_size(pos2(m.left(), y), vec2(m.width(), side)), here.then_some(strip.at.min(WAYS - 1)));
+        end = low;
+        strip.at = clicked.unwrap_or(strip.at);
+        clicked.map(|i| (i, false))
+    } else {
+        strip.show(ui, pos2(m.left(), y), side, games.len() + 1, here, |ui, i, r| match games.get(i) {
+            Some(g) => {
+                cover(app, ui.painter(), g, r);
+                g.title.clone()
+            }
+            None => {
+                blank(ui.painter(), r, Icon::Grid);
                 let c = pal(ui.ctx());
                 let text = if app.home.total > 1 { format!("Ver los {} juegos", app.home.total) } else { "Ver la colección".into() };
                 ui.painter().text(pos2(r.center().x, r.bottom() - r.height() * 0.13), Align2::CENTER_CENTER, &text, theme::strong(side * 0.058), c.muted);
-                return text;
+                text
             }
-            name.clone()
-        }
-    });
+        })
+    };
     app.home.strip = strip;
     if let Some((_, right)) = clicked {
         app.home.docked = false;
@@ -110,7 +185,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.ctx().request_repaint();
     }
 
-    let below = Rect::from_min_max(pos2(m.left(), y + side), m.max);
+    let below = Rect::from_min_max(pos2(m.left(), end), m.max);
     let name = |i: Icon, n: &'static str| if i == Icon::Friends && app.room.hosting() { "Tu sala" } else { n };
     let items: Vec<Item> = DOCK.iter().map(|(i, n)| Item { apart: *i == Icon::Power, ..Item::icon(*i, name(*i, n)) }).collect();
     let center = pos2(m.center().x, below.top() + (below.height() * 0.46).clamp(54.0, (below.height() - 38.0).max(54.0)));
@@ -123,7 +198,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let list: &[(Act, &str)] = match &game {
         _ if app.home.docked => &[(Act::Ok, "Abrir")],
         Some(g) => &[(Act::Ok, "Jugar"), (Act::Options, "Opciones"), (Act::Favorite, if g.favorite { "Quitar favorito" } else { "Favorito" })],
-        None => &[(Act::Ok, "Abrir")],
+        None => &[(Act::Ok, "Elegir")],
     };
     let news = news(app);
     footer(app, ui, list, &news);
@@ -134,8 +209,12 @@ fn news(app: &App) -> String {
     if let Some((done, total)) = app.covers {
         return format!("Descargando portadas: {done} de {total}");
     }
+    if let Some(n) = app.installs.news() {
+        return n;
+    }
     match &app.updates.found {
         _ if app.scanning => "Buscando juegos…".into(),
+        None if app.home.empty() => "Nada se descarga hasta que tú lo digas.".into(),
         Some((v, _)) if app.updates.downloading.is_none() => format!("Hay una versión nueva, {}: está en Ajustes › Acerca de", v.trim_start_matches('v')),
         Some(_) => "Actualizando EmuHub…".into(),
         None => String::new(),
@@ -156,16 +235,16 @@ fn act(app: &mut App) {
                 Icon::Search => app.open(search::Search::default()),
                 Icon::Friends if app.room.hosting() => app.invite(None),
                 Icon::Friends => app.open(rooms::Friends::default()),
-                Icon::Settings => app.open_settings(settings::Section::Emulators),
+                Icon::Settings => app.open_settings(settings::Section::Addons),
                 _ => app.open(game::Ask::new("¿Salir de EmuHub?", rooms::cut(app), "Salir", |app| app.ctx.send_viewport_cmd(egui::ViewportCommand::Close))),
             },
-            Act::Menu => app.open_settings(settings::Section::Emulators),
+            Act::Menu => app.open_settings(settings::Section::Addons),
             Act::View | Act::Search => app.open(search::Search::default()),
-            _ if h.strip.act(a, h.games.len() + 1) => {}
+            _ if h.strip.act(a, h.tiles()) => {}
             _ => match (a, h.current().map(|g| g.id.clone())) {
                 (Act::Ok, Some(id)) => app.play(&id),
                 (Act::Ok, None) if h.total > 0 => app.open(collection::Collection),
-                (Act::Ok, None) => open_first_step(app),
+                (Act::Ok, None) => start(app, app.home.strip.at.min(WAYS - 1)),
                 (Act::Options, Some(id)) => app.open(game::Options::new(id)),
                 (Act::Favorite, Some(id)) => app.toggle_favorite(&id),
                 _ => {}

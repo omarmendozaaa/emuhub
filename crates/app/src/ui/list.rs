@@ -11,6 +11,8 @@ pub struct Row<K> {
     kind: Kind,
     /// Said at the bottom while the player is on it.
     note: String,
+    /// Something more about a switch.
+    detail: String,
     danger: bool,
 }
 
@@ -34,7 +36,12 @@ pub enum Tone {
 
 impl<K> Row<K> {
     pub fn new(key: K, name: impl Into<String>) -> Self {
-        Self { key, name: name.into(), kind: Kind::Go(String::new(), Tone::Plain), note: String::new(), danger: false }
+        Self { key, name: name.into(), kind: Kind::Go(String::new(), Tone::Plain), note: String::new(), detail: String::new(), danger: false }
+    }
+
+    /// The same row, as another screen tells which it is.
+    pub fn map<T>(self, f: impl Fn(K) -> T) -> Row<T> {
+        Row { key: f(self.key), name: self.name, kind: self.kind, note: self.note, detail: self.detail, danger: self.danger }
     }
 
     pub fn head(key: K, name: impl Into<String>) -> Self {
@@ -59,6 +66,10 @@ impl<K> Row<K> {
 
     pub fn note(self, n: impl Into<String>) -> Self {
         Self { note: n.into(), ..self }
+    }
+
+    pub fn detail(self, d: impl Into<String>) -> Self {
+        Self { detail: d.into(), ..self }
     }
 
     pub fn danger(self) -> Self {
@@ -255,7 +266,9 @@ fn draw<K>(ui: &Ui, r: Rect, i: usize, row: &Row<K>, on: bool) -> Option<bool> {
             let sw = Rect::from_min_size(pos2(right - 54.0, y - 16.0), vec2(54.0, 32.0));
             p.rect_filled(sw, 16.0, theme::mix(if c.dark { Color32::from_gray(0x6c) } else { Color32::from_gray(0x8c) }, c.accent, t));
             p.circle_filled(pos2(egui::lerp(sw.left() + 16.0..=sw.right() - 16.0, t), y), 13.0, Color32::WHITE);
-            right = sw.left();
+            let g = lines(p, &row.detail, theme::text(18.0), c.muted, r.width() * 0.45, 1);
+            right = sw.left() - 18.0 - g.size().x;
+            p.galley(pos2(right, y - g.size().y / 2.0), g, c.muted);
         }
     }
     let ink = if row.danger { c.bad } else { c.text };

@@ -1,0 +1,347 @@
+{
+  "format": 1,
+  "date": "2026-12-27",
+  "packages": [
+    {
+      "id": "mesen",
+      "name": "Mesen",
+      "version": "2.1.1",
+      "license": "GPL-3.0",
+      "from": "https://github.com/SourMesen/Mesen2/releases/download/",
+      "builds": {
+        "linux-amd64": {
+          "url": "https://github.com/SourMesen/Mesen2/releases/download/2.1.1/Mesen_2.1.1_Linux_x64.zip",
+          "size": 39534900,
+          "sha256": "7a9947575cc198209f743fef83fb2b702b786ea705506bdf3f2aea01ab7c1ce9",
+          "format": "zip",
+          "program": "Mesen",
+          "consoles": [
+            "nes",
+            "snes"
+          ],
+          "env": {
+            "LD_PRELOAD": "libstdc++.so.6"
+          }
+        },
+        "windows-amd64": {
+          "url": "https://github.com/SourMesen/Mesen2/releases/download/2.1.1/Mesen_2.1.1_Windows.zip",
+          "size": 34058170,
+          "sha256": "23ccc2bc060b663c68dad3a8c5d6da7d23a50f872d04f135bafa2b04ff7d5cbe",
+          "format": "zip",
+          "program": "Mesen.exe",
+          "consoles": [
+            "nes"
+          ]
+        }
+      }
+    },
+    {
+      "id": "snes9x",
+      "name": "Snes9x",
+      "version": "1.63",
+      "license": "Snes9x (uso no comercial)",
+      "from": "https://github.com/snes9xgit/snes9x/releases/download/",
+      "builds": {
+        "windows-amd64": {
+          "url": "https://github.com/snes9xgit/snes9x/releases/download/1.63/snes9x-1.63-win32-x64.zip",
+          "size": 5328695,
+          "sha256": "e2bd103819051eae57d163cdbbf6b3b92db73fdd4a6a0ee6a939e507eaa95db8",
+          "format": "zip",
+          "program": "snes9x-x64.exe",
+          "consoles": [
+            "snes"
+          ]
+        }
+      }
+    },
+    {
+      "id": "rmg",
+      "name": "Rosalie's Mupen GUI",
+      "version": "0.9.2",
+      "license": "GPL-3.0",
+      "from": "https://github.com/Rosalie241/RMG/releases/download/",
+      "builds": {
+        "linux-amd64": {
+          "url": "https://github.com/Rosalie241/RMG/releases/download/v0.9.2/RMG-Portable-Linux64-v0.9.2.AppImage",
+          "size": 174995960,
+          "sha256": "c67d6558db85acfa98937a343cf0fbcf54f9336dc979f8178980a400ca2ac0bc",
+          "format": "appimage",
+          "program": "squashfs-root/AppRun",
+          "consoles": [
+            "n64"
+          ]
+        },
+        "windows-amd64": {
+          "url": "https://github.com/Rosalie241/RMG/releases/download/v0.9.2/RMG-Portable-Windows64-v0.9.2.zip",
+          "size": 92966377,
+          "sha256": "d941e87e7c2167713796939bde5bd9f3954a88eb2cb5e5f11fab6de9ee5cdfe1",
+          "format": "zip",
+          "program": "RMG.exe",
+          "consoles": [
+            "n64"
+          ]
+        }
+      }
+    },
+    {
+      "id": "mgba",
+      "name": "mGBA",
+      "version": "0.11.0",
+      "license": "MPL-2.0",
+      "from": "https://github.com/mgba-emu/mgba/releases/download/",
+      "builds": {
+        "linux-amd64": {
+          "url": "https://github.com/mgba-emu/mgba/releases/download/0.11.0/mGBA-0.11.0-appimage-x64.appimage",
+          "size": 27449848,
+          "sha256": "add8e82fadc264245ac2d20c957f4cc779cf60e0603df1bfe2edb051f85b430a",
+          "format": "appimage",
+          "program": "squashfs-root/AppRun",
+          "consoles": [
+            "gb",
+            "gba"
+          ]
+        },
+        "windows-amd64": {
+          "url": "https://github.com/mgba-emu/mgba/releases/download/0.11.0/mGBA-0.11.0-win64.7z",
+          "size": 15626162,
+          "sha256": "a8843824ae7bb27ad91f34319e4b7eda1968d3ced6b5ab00d744c20644db033a",
+          "format": "7z",
+          "program": "mGBA-0.11.0-win64/mGBA.exe",
+          "consoles": [
+            "gb",
+            "gba"
+          ]
+        }
+      }
+    },
+    {
+      "id": "duckstation",
+      "name": "DuckStation",
+      "version": "0.1-13282",
+      "license": "CC BY-NC-ND 4.0 (uso no comercial)",
+      "from": "https://github.com/stenzek/duckstation/releases/download/",
+      "builds": {
+        "linux-amd64": {
+          "url": "https://github.com/stenzek/duckstation/releases/download/latest/DuckStation-x64.AppImage",
+          "format": "appimage",
+          "program": "squashfs-root/AppRun",
+          "consoles": [
+            "ps1"
+          ],
+          "about": 97685792
+        },
+        "windows-amd64": {
+          "url": "https://github.com/stenzek/duckstation/releases/download/v0.1-13282/duckstation-windows-x64-release.zip",
+          "size": 77814650,
+          "sha256": "c6053aeb3070496333321bf512e25d9c1a75094625005f904182e20053c54d84",
+          "format": "zip",
+          "program": "duckstation-qt-x64-ReleaseLTCG.exe",
+          "consoles": [
+            "ps1"
+          ],
+          "needs": [
+            "vcredist"
+          ]
+        }
+      }
+    },
+    {
+      "id": "pcsx2",
+      "name": "PCSX2",
+      "version": "2.8.2",
+      "license": "GPL-3.0",
+      "from": "https://github.com/PCSX2/pcsx2/releases/download/",
+      "builds": {
+        "linux-amd64": {
+          "url": "https://github.com/PCSX2/pcsx2/releases/download/v2.8.2/pcsx2-v2.8.2-linux-appimage-x64-Qt.AppImage",
+          "size": 60119544,
+          "sha256": "0c46bb6a88aa2782b10853a7b07cf3387ba99cbef2b966372cd2315b8571abea",
+          "format": "appimage",
+          "program": "squashfs-root/AppRun",
+          "consoles": [
+            "ps2"
+          ]
+        },
+        "windows-amd64": {
+          "url": "https://github.com/PCSX2/pcsx2/releases/download/v2.8.2/pcsx2-v2.8.2-windows-x64-Qt.7z",
+          "size": 25670075,
+          "sha256": "7dfc829ca1994cc1045ac49f05e39b6cf968b72e6a374c40e05c2a2b4ac200b4",
+          "format": "7z",
+          "program": "pcsx2-qt.exe",
+          "consoles": [
+            "ps2"
+          ],
+          "needs": [
+            "vcredist"
+          ]
+        }
+      }
+    },
+    {
+      "id": "rpcs3",
+      "name": "RPCS3",
+      "version": "0.0.43-20511",
+      "license": "GPL-2.0",
+      "from": "https://github.com/RPCS3/",
+      "builds": {
+        "linux-amd64": {
+          "url": "https://github.com/RPCS3/rpcs3-binaries-linux/releases/download/build-9508444d31338e89a4f4cee1d0cee1800c96d2c1/rpcs3-v0.0.43-20511-9508444d_linux64.AppImage",
+          "size": 83223350,
+          "sha256": "b286c5fc6056355d2e991be03f540448c0a82d104a8a6c398367839a4c707f67",
+          "format": "appimage",
+          "program": "squashfs-root/AppRun",
+          "consoles": [
+            "ps3"
+          ]
+        },
+        "windows-amd64": {
+          "url": "https://github.com/RPCS3/rpcs3-binaries-win/releases/download/build-9508444d31338e89a4f4cee1d0cee1800c96d2c1/rpcs3-v0.0.43-20511-9508444d_win64_msvc.7z",
+          "size": 37192861,
+          "sha256": "e0ab2b0dd9913b47731db7172d7ec56a098b9a48e4d1496e2cc4f8593e5f18c9",
+          "format": "7z",
+          "program": "rpcs3.exe",
+          "consoles": [
+            "ps3"
+          ],
+          "needs": [
+            "vcredist"
+          ]
+        }
+      }
+    },
+    {
+      "id": "ppsspp",
+      "name": "PPSSPP",
+      "version": "2.0.2",
+      "license": "GPL-2.0",
+      "from": "https://github.com/hrydgard/ppsspp/releases/download/",
+      "builds": {
+        "linux-amd64": {
+          "url": "https://github.com/hrydgard/ppsspp/releases/download/v2.0.2/PPSSPP-v2.0.2-anylinux-x86_64.AppImage",
+          "size": 61331557,
+          "sha256": "39c8fbfa9f36794d92f674213e02c5c5ba3a3accab1cb72c6c7c1eb4f2887298",
+          "format": "appimage",
+          "program": "squashfs-root/AppRun",
+          "consoles": [
+            "psp"
+          ]
+        },
+        "windows-amd64": {
+          "url": "https://github.com/hrydgard/ppsspp/releases/download/v2.0.2/PPSSPP-v2.0.2-Windows-x64.zip",
+          "size": 20742586,
+          "sha256": "2daea2ef643667d199978168d4a45d15dea50a37d0136a6f5283a68855250b0c",
+          "format": "zip",
+          "program": "PPSSPPWindows64.exe",
+          "consoles": [
+            "psp"
+          ]
+        }
+      }
+    },
+    {
+      "id": "flycast",
+      "name": "Flycast",
+      "version": "2.7",
+      "license": "GPL-2.0",
+      "from": "https://github.com/flyinghead/flycast/releases/download/",
+      "builds": {
+        "linux-amd64": {
+          "url": "https://github.com/flyinghead/flycast/releases/download/v2.7/flycast-x86_64-2.7.AppImage",
+          "size": 20396536,
+          "sha256": "5b9f8a636a6acb8446bc78fe96650d8cb8233ac9f8ce69665dab3f39a1cbaae1",
+          "format": "appimage",
+          "program": "squashfs-root/AppRun",
+          "consoles": [
+            "dc"
+          ]
+        },
+        "windows-amd64": {
+          "url": "https://github.com/flyinghead/flycast/releases/download/v2.7/flycast-win64-2.7.zip",
+          "size": 9885102,
+          "sha256": "7edf489ba6b3053703a18ce8233767eb71a2d89e4bda0421b312c2167a739161",
+          "format": "zip",
+          "program": "flycast.exe",
+          "consoles": [
+            "dc"
+          ]
+        }
+      }
+    },
+    {
+      "id": "moonlight",
+      "name": "Moonlight",
+      "version": "6.2.0",
+      "license": "GPL-3.0",
+      "from": "https://github.com/moonlight-stream/moonlight-qt/releases/download/",
+      "builds": {
+        "linux-amd64": {
+          "url": "https://github.com/moonlight-stream/moonlight-qt/releases/download/v6.2.0/Moonlight-6.2.0-x86_64.AppImage",
+          "size": 54032888,
+          "sha256": "787b0dcbd42ae90620e76fb8d77d7c441ba6473a91c2d7fc3a0fc2466f992437",
+          "format": "appimage",
+          "program": "squashfs-root/AppRun"
+        },
+        "windows-amd64": {
+          "url": "https://github.com/moonlight-stream/moonlight-qt/releases/download/v6.2.0/MoonlightPortable-x64-6.2.0.zip",
+          "size": 37242232,
+          "sha256": "6f91d268b41ed5ca8066d9d7578dc403b8db190991ff48f00b1700465f8f7ebf",
+          "format": "zip",
+          "program": "Moonlight.exe"
+        }
+      }
+    },
+    {
+      "id": "sunshine",
+      "name": "Sunshine",
+      "version": "2026.914.233613",
+      "license": "GPL-3.0",
+      "from": "https://github.com/LizardByte/Sunshine/releases/download/",
+      "builds": {
+        "linux-amd64": {
+          "url": "https://github.com/LizardByte/Sunshine/releases/download/v2026.914.233613/Sunshine_2026.914.233613_x86_64.AppImage",
+          "size": 43883000,
+          "sha256": "6f80297a853bcf8cda114ff131b5c0a8c9a4d96a2a9c3dee1f04c39c54206846",
+          "format": "appimage",
+          "program": "squashfs-root/usr/bin/sunshine"
+        },
+        "windows-amd64": {
+          "url": "https://github.com/LizardByte/Sunshine/releases/download/v2026.914.233613/Sunshine-Windows-AMD64-lite.zip",
+          "size": 38060196,
+          "sha256": "233008e46f4c0e501a586cbfd6c4fd4a4c0d414a0b5fc7f13c070eb92ec3824b",
+          "format": "zip",
+          "program": "Sunshine/sunshine.exe"
+        }
+      }
+    },
+    {
+      "id": "vigembus",
+      "name": "ViGEmBus",
+      "version": "1.22.0",
+      "license": "BSD-3-Clause",
+      "from": "https://github.com/nefarius/ViGEmBus/releases/download/",
+      "builds": {
+        "windows-amd64": {
+          "url": "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe",
+          "size": 6278576,
+          "sha256": "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a",
+          "format": "installer"
+        }
+      }
+    },
+    {
+      "id": "vcredist",
+      "name": "Microsoft Visual C++",
+      "version": "14.51.36247",
+      "license": "Microsoft",
+      "from": "https://download.visualstudio.microsoft.com/download/pr/",
+      "builds": {
+        "windows-amd64": {
+          "url": "https://download.visualstudio.microsoft.com/download/pr/ebdab8e5-1d7b-4d9f-a11b-cbb1720c3b12/843068991DAAA1F73AD9F6239BCE4D0F6A07A51F18C37EA2A867E9BECA71295C/VC_redist.x64.exe",
+          "size": 18731856,
+          "sha256": "843068991daaa1f73ad9f6239bce4d0f6a07a51f18c37ea2a867e9beca71295c",
+          "format": "installer"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+ "ConfigUpgrade": 1,
+ "DefaultKeyMappings": "Xbox, ArrowKeys",
+ "Preferences": {
+  "AutomaticallyCheckForUpdates": false
+ },
+ "Nes": {
+  "Port2": {
+   "Type": "NesController",
+   "Mapping1": { "A": 4366, "B": 4365, "Up": 4353, "Down": 4354, "Left": 4355, "Right": 4356, "Start": 4357, "Select": 4358 }
+  }
+ },
+ "Snes": {
+  "Port2": {
+   "Type": "SnesController",
+   "Mapping1": { "A": 4366, "B": 4365, "Up": 4353, "Down": 4354, "Left": 4355, "Right": 4356, "Start": 4357, "Select": 4358, "X": 4368, "Y": 4367, "L": 4361, "R": 4362 }
+  }
+ }
+}

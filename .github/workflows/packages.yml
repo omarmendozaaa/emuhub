@@ -1,0 +1,63 @@
+name: packages
+
+# Checks what EmuHub downloads for its users: that every file in
+# crates/core/data/packages.json is still where it says, once a week, and
+# that all of them install and open.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 8 * * 1"
+  pull_request:
+    paths:
+      - .github/workflows/packages.yml
+      - build/windows/first-run.ps1
+      - crates/core/data/**
+      - crates/core/src/admin.rs
+      - crates/core/src/download.rs
+      - crates/core/src/packages.rs
+      - crates/remote/src/gamepads.rs
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  links:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask packages
+
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p emuhub-core --locked --no-fail-fast real_ -- --ignored --nocapture
+      - name: Gamepads
+        run: cargo test -p emuhub-remote --locked real_ -- --ignored --nocapture
+      - name: First run
+        if: runner.os == 'Windows'
+        run: |
+          cargo build -p emuhub --locked
+          build/windows/first-run.ps1 target/debug/emuhub.exe first-run
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: windows-first-run
+          path: first-run
+          retention-days: 7

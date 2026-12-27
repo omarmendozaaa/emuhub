@@ -1,0 +1,29 @@
+{
+ "ConfigUpgrade": 5,
+ "DefaultKeyMappings": "Xbox, ArrowKeys",
+ "Preferences": {
+  "AutomaticallyCheckForUpdates": false
+ },
+ "Nes": {
+  "Port1": {
+   "Type": "NesController",
+   "Mapping1": { "A": 4097, "B": 4096, "Up": 4125, "Down": 4124, "Left": 4123, "Right": 4122, "Start": 4107, "Select": 4106 },
+   "Mapping2": { "A": 62, "B": 44, "Up": 24, "Down": 26, "Left": 23, "Right": 25, "Start": 66, "Select": 60 }
+  },
+  "Port2": {
+   "Type": "NesController",
+   "Mapping1": { "A": 4353, "B": 4352, "Up": 4381, "Down": 4380, "Left": 4379, "Right": 4378, "Start": 4363, "Select": 4362 }
+  }
+ },
+ "Snes": {
+  "Port1": {
+   "Type": "SnesController",
+   "Mapping1": { "A": 4097, "B": 4096, "Up": 4125, "Down": 4124, "Left": 4123, "Right": 4122, "Start": 4107, "Select": 4106, "X": 4100, "Y": 4099, "L": 4102, "R": 4103 },
+   "Mapping2": { "A": 62, "B": 44, "X": 67, "Y": 69, "L": 60, "R": 66, "Up": 24, "Down": 26, "Left": 23, "Right": 25, "Start": 47, "Select": 48 }
+  },
+  "Port2": {
+   "Type": "SnesController",
+   "Mapping1": { "A": 4353, "B": 4352, "Up": 4381, "Down": 4380, "Left": 4379, "Right": 4378, "Start": 4363, "Select": 4362, "X": 4356, "Y": 4355, "L": 4358, "R": 4359 }
+  }
+ }
+}

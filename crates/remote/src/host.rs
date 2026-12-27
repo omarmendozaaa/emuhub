@@ -1,7 +1,7 @@
 //! Hosting a room: a Sunshine that pairs guests who present the session's
 //! PIN.
 
-use crate::{Cancel, audio::GameAudio, block_on, blocking, invite::{Invite, Meeting, SECRET_LEN}, names::{guest_name, unique_name}, net, runtime, server, tools::{Tool, finish}, tunnel::{Net, TunnelHost}};
+use crate::{Cancel, audio::GameAudio, block_on, blocking, gamepads::gamepads_ready, invite::{Invite, Meeting, SECRET_LEN}, names::{guest_name, unique_name}, net, runtime, server, tools::{Tool, finish}, tunnel::{Net, TunnelHost}};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use emuhub_core::paths;
@@ -40,6 +40,8 @@ pub struct HostOptions {
     /// networks reach the host. Empty keeps the room to the local network
     /// and VPNs.
     pub server: String,
+    /// Guests play, and not only watch.
+    pub gamepads: bool,
     pub on_event: Box<dyn Fn(HostEvent) + Send + Sync>,
 }
 
@@ -92,9 +94,6 @@ pub fn host_supported() -> Result<()> {
     if cfg!(target_os = "macos") {
         bail!("en macOS solo puedes unirte a salas: Sunshine no puede crear allí el mando del invitado");
     }
-    if cfg!(target_os = "linux") && std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_err() {
-        bail!("EmuHub no puede crear el mando del invitado: tu usuario no tiene acceso a /dev/uinput. Ejecuta «sudo usermod -aG input $USER» y vuelve a iniciar sesión");
-    }
     Ok(())
 }
 
@@ -103,6 +102,9 @@ impl Host {
     /// ready to accept guests.
     pub fn start(opts: HostOptions, cancel: &Cancel) -> Result<Self> {
         host_supported()?;
+        if opts.gamepads && !gamepads_ready() {
+            bail!("este equipo aún no puede crear los mandos de tus invitados");
+        }
         block_on(cancel, Self::open(opts))
     }
 
@@ -114,7 +116,7 @@ impl Host {
             Ok(a) => (Some(Arc::new(a)), None),
             Err(e) => (None, Some(e)),
         };
-        let conf = write_config(&opts.dir, port, audio.is_some())?;
+        let conf = write_config(&opts.dir, port, audio.is_some(), opts.gamepads)?;
         let conf = conf.to_str().context("ruta no válida")?;
         let sunshine = |args: &[&str]| {
             // On Linux, Sunshine keeps its files in this folder instead of
@@ -172,7 +174,11 @@ impl Host {
         if let Some(e) = silent.filter(|_| cfg!(target_os = "linux")) {
             host.warnings.push(format!("Los invitados oirán todo el audio de tu equipo, no solo el del juego ({e})."));
         }
-        host.warnings.extend(missing_driver(&api).await);
+        if !opts.gamepads {
+            host.warnings.push("En esta sala tus amigos ven y oyen el juego, pero no pueden jugar.".into());
+        } else {
+            host.warnings.extend(missing_driver(&api).await);
+        }
 
         let done = host.exited.clone();
         let stop = host.stop.clone();
@@ -261,7 +267,7 @@ impl Drop for Host {
 
 /// Writes Sunshine's files for this session and returns the path of its
 /// settings. Pairings from earlier sessions are discarded.
-fn write_config(dir: &Path, port: u16, game_audio: bool) -> Result<PathBuf> {
+fn write_config(dir: &Path, port: u16, game_audio: bool, gamepads: bool) -> Result<PathBuf> {
     let dir = dir.join("sunshine");
     std::fs::create_dir_all(&dir)?;
     let file = |name: &str| dir.join(name).to_string_lossy().replace('\\', "/");
@@ -282,7 +288,7 @@ fn write_config(dir: &Path, port: u16, game_audio: bool) -> Result<PathBuf> {
         // Guests bring a gamepad; they must not type or click on the host.
         "keyboard = disabled".into(),
         "mouse = disabled".into(),
-        "controller = enabled".into(),
+        format!("controller = {}", if gamepads { "enabled" } else { "disabled" }),
         "system_tray = disabled".into(),
         format!("file_apps = {}", file("apps.json")),
         format!("file_state = {}", file("sunshine_state.json")),
@@ -427,7 +433,7 @@ async fn missing_driver(api: &Arc<Api>) -> Option<String> {
     if v["vigembus"]["installed"] == true || usable {
         return None;
     }
-    Some("Falta el driver ViGEmBus: sin él, el mando del invitado no funcionará. Instálalo una vez desde github.com/nefarius/ViGEmBus/releases y vuelve a abrir la sala.".into())
+    Some("Windows aún no puede crear los mandos de tus invitados. Cierra la sala, instala «Mandos de tus invitados» en Ajustes › Complementos y ábrela de nuevo.".into())
 }
 
 /// The end of a program's output.
@@ -553,10 +559,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("sunshine")).unwrap();
         std::fs::write(d.path().join("sunshine/sunshine_state.json"), "old").unwrap();
-        let conf = std::fs::read_to_string(write_config(d.path(), 48089, true).unwrap()).unwrap();
-        for l in ["port = 48089", "keyboard = disabled", "audio_sink = emuhub_juego"] {
+        let conf = std::fs::read_to_string(write_config(d.path(), 48089, true, true).unwrap()).unwrap();
+        for l in ["port = 48089", "keyboard = disabled", "controller = enabled", "audio_sink = emuhub_juego"] {
             assert!(conf.lines().any(|x| x == l), "{l}");
         }
         assert!(!d.path().join("sunshine/sunshine_state.json").exists());
+        let conf = std::fs::read_to_string(write_config(d.path(), 1, false, false).unwrap()).unwrap();
+        assert!(conf.contains("controller = disabled"));
     }
 }

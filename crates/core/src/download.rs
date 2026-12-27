@@ -41,6 +41,15 @@ pub fn get(url: &str, limit: u64) -> Result<Vec<u8>> {
 /// download cut short continues the next time; `dst` only appears once its
 /// size and SHA-256 match. `progress` gets the bytes so far.
 pub fn file(url: &str, dst: &Path, size: u64, sha: &str, mut progress: impl FnMut(u64)) -> Result<()> {
+    file_while(url, dst, size, sha, |n| {
+        progress(n);
+        true
+    })
+}
+
+/// The same, for as long as `progress` says so. What there is when it says no
+/// is kept for the next time.
+pub fn file_while(url: &str, dst: &Path, size: u64, sha: &str, mut progress: impl FnMut(u64) -> bool) -> Result<()> {
     let sha = sha.trim_start_matches("sha256:").to_lowercase();
     if size == 0 || sha.len() != 64 {
         bail!("descarga sin tamaño o suma de comprobación");
@@ -56,7 +65,7 @@ pub fn file(url: &str, dst: &Path, size: u64, sha: &str, mut progress: impl FnMu
     Ok(std::fs::rename(part, dst)?)
 }
 
-fn fetch(url: &str, part: &Path, size: u64, progress: &mut dyn FnMut(u64)) -> Result<()> {
+fn fetch(url: &str, part: &Path, size: u64, progress: &mut dyn FnMut(u64) -> bool) -> Result<()> {
     let mut f = File::options().create(true).append(false).truncate(false).write(true).open(part)?;
     let mut have = f.seek(SeekFrom::End(0))?;
     if have == size {
@@ -109,9 +118,71 @@ fn fetch(url: &str, part: &Path, size: u64, progress: &mut dyn FnMut(u64)) -> Re
         }
         f.write_all(&chunk)?;
         done += chunk.len() as u64;
-        progress(done);
+        if !progress(done) {
+            f.sync_all()?;
+            bail!("la descarga se detuvo");
+        }
     }
     Ok(f.sync_all()?)
+}
+
+/// The size and SHA-256 GitHub gives now for a file of a release, for the
+/// projects that publish every version at the same address.
+pub fn published(url: &str) -> Result<(u64, String)> {
+    let from = release(url).context("no se sabe la suma de comprobación del archivo")?;
+    // GitHub answers few questions an hour to each address, and a whole
+    // neighbourhood may share one. The web page does not have that limit.
+    from_api(&from).or_else(|e| from_page(&from, url).with_context(|| format!("{e:#}"))).context("no se pudo saber cuál es la versión actual")
+}
+
+fn from_api([owner, repo, tag, name]: &[&str; 4]) -> Result<(u64, String)> {
+    #[derive(serde::Deserialize)]
+    struct Release {
+        assets: Vec<Asset>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Asset {
+        name: String,
+        size: u64,
+        digest: Option<String>,
+    }
+    let r: Release = serde_json::from_slice(&get(&format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}"), 4 << 20)?)?;
+    let a = r.assets.into_iter().find(|a| a.name == *name).with_context(|| format!("{name} ya no está publicado"))?;
+    let sha = a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).context("GitHub no da su suma de comprobación")?;
+    Ok((a.size, sha.to_string()))
+}
+
+fn from_page([owner, repo, tag, name]: &[&str; 4], url: &str) -> Result<(u64, String)> {
+    let page = get(&format!("https://github.com/{owner}/{repo}/releases/expanded_assets/{tag}"), 4 << 20)?;
+    let sha = digest_in(&String::from_utf8_lossy(&page), name).with_context(|| format!("{name} ya no está publicado"))?;
+    Ok((size(url)?, sha))
+}
+
+/// The checksum the page of a release shows next to a file.
+fn digest_in(page: &str, name: &str) -> Option<String> {
+    let after = page.split_once(&format!("/{name}\""))?.1;
+    // Before the next file.
+    let own = after.split("/releases/download/").next()?;
+    let sha = own.split_once("sha256:")?.1.get(..64)?;
+    sha.bytes().all(|b| b.is_ascii_hexdigit()).then(|| sha.to_string())
+}
+
+/// The parts of the address of a file of a release: owner, repository, tag
+/// and name.
+fn release(url: &str) -> Option<[&str; 4]> {
+    let parts: Vec<&str> = url.strip_prefix("https://github.com/")?.split('/').collect();
+    let [owner, repo, "releases", "download", tag, name] = parts[..] else { return None };
+    Some([owner, repo, tag, name])
+}
+
+/// The size of a file that is not going to be downloaded.
+pub fn size(url: &str) -> Result<u64> {
+    let r = AGENT.head(url).config().timeout_global(Some(Duration::from_secs(40))).build().call().context("no se pudo conectar")?;
+    if r.status() != StatusCode::OK {
+        bail!("HTTP {}", r.status().as_u16());
+    }
+    let n = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok());
+    n.context("sin tamaño")
 }
 
 /// The hex SHA-256 of a file.
@@ -125,6 +196,29 @@ pub fn sha256(path: &Path) -> Result<String> {
 pub(crate) mod tests {
     use super::*;
     use std::{io::{BufRead, BufReader}, net::TcpListener};
+
+    #[test]
+    fn checksums_that_change() {
+        assert_eq!(release("https://github.com/a/b/releases/download/latest/c.AppImage"), Some(["a", "b", "latest", "c.AppImage"]));
+        assert_eq!(release("https://github.com/a/b/archive/c.zip"), None);
+        let (x, y) = ("a".repeat(64), "b".repeat(64));
+        let row = |name: &str, sha: &str| format!(r#"<a href="/a/b/releases/download/latest/{name}"><span>{name}</span></a><clipboard-copy value="{sha}">"#);
+        let page = [row("c-arm.AppImage", &format!("sha256:{x}")), row("c.AppImage", &format!("sha256:{y}")), row("sin.zip", ""), row("d.zip", &format!("sha256:{x}"))].concat();
+        assert_eq!((digest_in(&page, "c.AppImage"), digest_in(&page, "d.zip")), (Some(y), Some(x)));
+        assert_eq!((digest_in(&page, "sin.zip"), digest_in(&page, "no.zip")), (None, None));
+    }
+
+    /// Run in CI, where GitHub can be asked.
+    #[test]
+    #[ignore = "pregunta a GitHub"]
+    fn real_checksums() {
+        let url = "https://github.com/stenzek/duckstation/releases/download/latest/DuckStation-x64.AppImage";
+        let from = release(url).unwrap();
+        let (page, api) = (from_page(&from, url), from_api(&from));
+        println!("{page:?} {api:?}");
+        // It may be published again in between, or the API be busy.
+        assert!(page.unwrap().0 > 1 << 20);
+    }
 
     /// A tiny HTTP server: `f` gets the path and the Range start.
     pub(crate) fn serve(f: impl Fn(&str, Option<usize>) -> (u16, Vec<u8>) + Send + 'static) -> String {

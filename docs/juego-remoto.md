@@ -13,7 +13,7 @@ dejando el vídeo a Sunshine y enviando los mandos por un canal propio.
 |---|---|---|---|
 | Juegos que no son de Steam | sin soporte oficial | sí | sí |
 | Abrir la sala desde EmuHub | no hay API para programas ajenos a Steam | sí | sí |
-| Qué necesita el invitado | Steam (y cuenta, salvo con enlace) | EmuHub y Moonlight | EmuHub y Moonlight |
+| Qué necesita el invitado | Steam (y cuenta, salvo con enlace) | EmuHub, que instala Moonlight | EmuHub, que instala Moonlight |
 | Elegir el sitio de cada uno | desde la interfaz de Steam | en DuckStation, PCSX2 y RetroArch | en todos los que lean mandos |
 | Atravesar routers | servidores de Valve | túnel propio y servidor de salas | igual |
 | Linux con Wayland | irregular | sí | sí |
@@ -62,7 +62,7 @@ Eso da sitios en **todos** los emuladores, también en mitad de la partida, con 
 
 **Lo que cuesta:**
 
-- **Linux**: `uinput`, el mismo permiso que ya pide Sunshine. Es la parte sencilla.
+- **Linux**: `uinput`, el mismo permiso que EmuHub ya pide para Sunshine. Es la parte sencilla.
 - **Windows**: crear mandos exige un driver. [ViGEmBus está retirado](https://docs.nefarius.at/projects/ViGEm/End-of-Life/)
   y no recibe cambios, aunque es el que se usa hoy. Conviene aislarlo para poder sustituirlo.
 - **Vibración**: hay que devolverla por el mismo canal.

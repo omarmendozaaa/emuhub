@@ -1,7 +1,7 @@
 //! The user's library: games, emulators, folders and settings, kept in one
 //! JSON file.
 
-use crate::{consoles::CONSOLES, covers, detect, emulator::Emulator, migrate, paths, requirements, scan};
+use crate::{Target, catalog, consoles::CONSOLES, covers, emulator::Emulator, migrate, packages::Package, paths, requirements, scan::{self, Plan}};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap, HashMap}, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
@@ -88,7 +88,7 @@ pub struct Settings {
     pub remote_key: String,
     /// How hosts see this player. Empty uses the user's name.
     pub remote_name: String,
-    /// Programs for rooms, when not found on their own.
+    /// Programs for rooms, when the user prefers theirs to EmuHub's.
     pub sunshine: String,
     pub moonlight: String,
 }
@@ -122,6 +122,11 @@ pub(crate) struct Data {
     pub settings: Settings,
     pub emulators: Vec<Emulator>,
     pub consoles: BTreeMap<String, ConsoleConfig>,
+    /// Folders with games of any console.
+    pub folders: Vec<PathBuf>,
+    /// What the user said some files there are: a console, or
+    /// [`scan::NOT_A_GAME`].
+    pub said: BTreeMap<PathBuf, String>,
     pub games: Vec<Game>,
 }
 
@@ -140,12 +145,16 @@ impl Store {
     /// Opens the user's library, bringing one from an older version up to
     /// date.
     pub fn open() -> Result<Self> {
-        Self::open_in(&paths::config_dir(), detect::System::read)
+        Self::open_with(&paths::config_dir(), &paths::data_dir().join("emulators"))
     }
 
-    /// Opens the library kept in a folder. `system` tells what is installed,
-    /// asked only when an older library has to be brought up to date.
-    pub fn open_in(dir: &Path, system: impl FnOnce() -> detect::System) -> Result<Self> {
+    /// Opens the library kept in a folder.
+    pub fn open_in(dir: &Path) -> Result<Self> {
+        Self::open_with(dir, &dir.join("emulators"))
+    }
+
+    /// `packages` is where older versions left their emulators.
+    fn open_with(dir: &Path, packages: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir.join("covers"))?;
         let file = dir.join("library.json");
         let mut store = Store { dir: dir.to_path_buf(), data: Data { version: VERSION, ..Data::default() } };
@@ -154,7 +163,7 @@ impl Store {
                 serde_json::from_slice(&text).with_context(|| format!("{} está dañado", file.display()))?;
             store.data = if json["version"].as_u64().unwrap_or(1) < VERSION as u64 {
                 std::fs::write(dir.join("library.v1.json"), &text)?;
-                migrate::from_v1(json, &system())?
+                migrate::from_v1(json, packages)?
             } else {
                 serde_json::from_value(json).with_context(|| format!("{} no se entiende", file.display()))?
             };
@@ -226,9 +235,16 @@ impl Store {
         self.save()
     }
 
-    /// Swaps a console's games for a fresh scan, keeping what the user has
-    /// for the ones still present.
-    pub fn replace_games(&mut self, console: &str, scanned: Vec<Game>) -> Result<()> {
+    /// Swaps the games of each console given for a fresh scan, keeping what
+    /// the user has for the ones still present.
+    pub fn replace_all(&mut self, scanned: BTreeMap<&str, Vec<Game>>) -> Result<()> {
+        for (console, games) in scanned {
+            self.replace(console, games);
+        }
+        self.save()
+    }
+
+    fn replace(&mut self, console: &str, scanned: Vec<Game>) {
         let mut old: HashMap<String, Game> = HashMap::new();
         self.data.games.retain(|g| {
             let mine = g.console == console;
@@ -254,7 +270,6 @@ impl Store {
             }
             self.data.games.push(g);
         }
-        self.save()
     }
 
     // ---- Settings ----
@@ -307,22 +322,50 @@ impl Store {
         if changed { self.save() } else { Ok(()) }
     }
 
-    /// Folders to look for games in, per console.
-    pub fn scan_plan(&self) -> Vec<(&'static crate::Console, Vec<PathBuf>)> {
-        CONSOLES.iter().map(|c| (c, self.console(c.id).rom_dirs)).collect()
+    /// Folders with games of any console.
+    pub fn folders(&self) -> &[PathBuf] {
+        &self.data.folders
     }
 
-    /// Scans every console and returns how many games there are. Meant for
+    /// Adds a folder with games of any console, unless one there already has
+    /// it.
+    pub fn add_folder(&mut self, dir: PathBuf) -> Result<()> {
+        if self.data.folders.iter().any(|f| dir.starts_with(f)) {
+            return Ok(());
+        }
+        self.data.folders.retain(|f| !f.starts_with(&dir));
+        self.data.folders.push(dir);
+        self.save()
+    }
+
+    pub fn remove_folder(&mut self, dir: &Path) -> Result<()> {
+        self.data.folders.retain(|f| f != dir);
+        self.data.said.retain(|f, _| !f.starts_with(dir));
+        self.save()
+    }
+
+    /// Notes which console a file is of, or that it is not a game.
+    pub fn say_console(&mut self, file: PathBuf, console: &str) -> Result<()> {
+        self.data.said.insert(file, console.into());
+        self.save()
+    }
+
+    /// Where to look for games.
+    pub fn scan_plan(&self) -> Plan {
+        Plan {
+            consoles: CONSOLES.iter().map(|c| (c, self.console(c.id).rom_dirs)).collect(),
+            folders: self.data.folders.clone(),
+            said: self.data.said.clone(),
+        }
+    }
+
+    /// Scans every folder and returns how many games there are. Meant for
     /// tests and tools: the interface scans without holding the store.
     pub fn scan_all(&mut self) -> Result<usize> {
         let _ = requirements::ensure_bios_dirs();
-        let mut total = 0;
-        for (c, dirs) in self.scan_plan() {
-            let games = scan::scan(c, &dirs);
-            total += games.len();
-            self.replace_games(c.id, games)?;
-        }
-        Ok(total)
+        let found = scan::all(&self.scan_plan());
+        self.replace_all(found.games)?;
+        Ok(self.data.games.len())
     }
 
     // ---- Emulators ----
@@ -355,6 +398,44 @@ impl Store {
             .and_then(|id| self.emulator(id))
             .filter(|e| e.runs(console))
             .or_else(|| self.data.emulators.iter().find(|e| e.runs(console)))
+    }
+
+    /// The emulator that would open a console's games as things are now.
+    pub fn ready(&self, console: &str) -> Option<&Emulator> {
+        self.console_emulator(console).filter(|e| e.problem(Some(console)).is_none())
+    }
+
+    /// The consoles with games and nothing to open them with, and how many
+    /// games each has.
+    pub fn without_emulator(&self) -> Vec<(&'static crate::Console, usize)> {
+        let games = |c: &str| self.data.games.iter().filter(|g| g.console == c).count();
+        CONSOLES.iter().map(|c| (c, games(c.id))).filter(|(c, n)| *n > 0 && self.ready(c.id).is_none()).collect()
+    }
+
+    /// Takes in an emulator EmuHub has just installed in a folder of its own:
+    /// it opens the games of its consoles that nothing else can.
+    pub fn add_package(&mut self, p: &Package, folder: &Path, program: PathBuf) -> Result<()> {
+        let (Some(profile), Some(build)) = (catalog::profile(&p.id), p.here()) else { return Ok(()) };
+        let (target, ours) = (Target::Program(program), |e: &Emulator| matches!(&e.target, Target::Program(p) if p.starts_with(folder)));
+        let open: Vec<&String> = build.consoles.iter().filter(|c| self.ready(c).is_none()).collect();
+        let id = match self.data.emulators.iter_mut().find(|e| ours(e)) {
+            // An update. The rest is as the user left it.
+            Some(e) => {
+                e.target = target;
+                e.env.extend(build.env.clone());
+                e.id.clone()
+            }
+            None => {
+                let e = Emulator { consoles: build.consoles.clone(), env: build.env.clone(), ..Emulator::from_profile(profile, target) };
+                let id = unique_id(&e.profile, &self.data.emulators);
+                self.data.emulators.push(Emulator { id: id.clone(), ..e });
+                id
+            }
+        };
+        for c in open {
+            self.data.consoles.entry(c.clone()).or_default().emulator = Some(id.clone());
+        }
+        self.save()
     }
 
     /// Adds an emulator and returns its id.
@@ -404,7 +485,7 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
-        let s = Store::open_in(d.path(), detect::System::default).unwrap();
+        let s = Store::open_in(d.path()).unwrap();
         (d, s)
     }
 
@@ -428,21 +509,60 @@ mod tests {
         assert_eq!(s.emulator_for(&own).unwrap().id, c);
         // Removing one falls back to the rest, also after reopening.
         s.remove_emulator(&b).unwrap();
-        let s = Store::open_in(d.path(), detect::System::default).unwrap();
+        let s = Store::open_in(d.path()).unwrap();
         assert_eq!(s.emulator_for(&g).unwrap().id, a);
         assert_eq!(s.emulators().len(), 2);
+    }
+
+    #[test]
+    fn installed_packages_fill_the_gaps() {
+        let (d, mut s) = store();
+        let list = crate::packages::List::load();
+        let (Some(mesen), Some(pcsx2)) = (list.get("mesen").filter(|p| p.here().is_some()), list.get("pcsx2")) else { return };
+        let exe = |name: &str| {
+            let p = d.path().join("p").join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+            std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            p
+        };
+        let g = |c: &str| Game { id: c.into(), console: c.into(), ..Game::default() };
+        s.replace_all([("nes", vec![g("nes")]), ("snes", vec![g("snes")]), ("gc", vec![g("gc")])].into()).unwrap();
+        let mine = s.add_emulator(emu("bsnes")).unwrap();
+        let without = |s: &Store| s.without_emulator().iter().map(|(c, n)| (c.id, *n)).collect::<Vec<_>>();
+        assert_eq!(without(&s), [("nes", 1), ("gc", 1)]);
+        s.add_package(mesen, &d.path().join("p/mesen"), exe("mesen/1/Mesen")).unwrap();
+        // The one the user had stays.
+        assert_eq!((s.console_emulator("nes").unwrap().profile.as_str(), s.console_emulator("snes").unwrap().id.as_str()), ("mesen", mine.as_str()));
+        assert_eq!(without(&s), [("gc", 1)]);
+        // Again is an update; one that stopped working is replaced.
+        s.add_package(mesen, &d.path().join("p/mesen"), exe("mesen/2/Mesen")).unwrap();
+        s.add_emulator(Emulator { target: Target::Program("/no/hay".into()), ..emu("pcsx2") }).unwrap();
+        s.add_package(pcsx2, &d.path().join("p/pcsx2"), exe("pcsx2/run")).unwrap();
+        assert_eq!((s.emulators().len(), s.ready("ps2").unwrap().id.as_str()), (4, "pcsx2-2"));
+    }
+
+    #[test]
+    fn folders_do_not_overlap() {
+        let (_d, mut s) = store();
+        for f in ["/a/b", "/a/c", "/a", "/a/d", "/z"] {
+            s.add_folder(f.into()).unwrap();
+        }
+        assert_eq!(s.folders(), [PathBuf::from("/a"), "/z".into()]);
+        s.say_console("/a/x.iso".into(), "ps2").unwrap();
+        s.remove_folder(Path::new("/a")).unwrap();
+        assert!(s.folders().len() == 1 && s.scan_plan().said.is_empty());
     }
 
     #[test]
     fn rescans_keep_user_data() {
         let (d, mut s) = store();
         let g = |id: &str| Game { id: id.into(), console: "snes".into(), title: id.into(), ..Game::default() };
-        s.replace_games("snes", vec![g("a"), g("b")]).unwrap();
-        s.replace_games("n64", vec![Game { console: "n64".into(), ..g("c") }]).unwrap();
+        s.replace_all([("snes", vec![g("a"), g("b")]), ("n64", vec![Game { console: "n64".into(), ..g("c") }])].into()).unwrap();
         let cover = d.path().join("covers/a.png");
         std::fs::write(&cover, "x").unwrap();
         s.update_game("a", |g| (g.favorite, g.play_seconds, g.cover) = (true, 60, Some(cover.clone()))).unwrap();
-        s.replace_games("snes", vec![Game { cover: Some("/other.png".into()), ..g("a") }]).unwrap();
+        s.replace_all([("snes", vec![Game { cover: Some("/other.png".into()), ..g("a") }])].into()).unwrap();
         let games = s.games();
         assert_eq!(games.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
         assert!(games[0].favorite && games[0].play_seconds == 60 && games[0].cover.as_ref() == Some(&cover));

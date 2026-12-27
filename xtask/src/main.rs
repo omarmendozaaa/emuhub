@@ -2,6 +2,7 @@
 //!
 //!     cargo xtask dist linux-amd64      program for one platform, in dist/
 //!     cargo xtask publish v0.3.0        dist/ to that tag's GitHub release
+//!     cargo xtask packages              checks what EmuHub downloads for users
 //!
 //! CI does both for Linux and Windows. macOS is built by hand on a Mac:
 //! `dist darwin-arm64`, then `publish` with the same tag, which adds it to
@@ -12,7 +13,7 @@
 //! does not update itself.
 
 use anyhow::{Context, Result, bail, ensure};
-use emuhub_core::update::{ASSETS, File, Release, parse_version};
+use emuhub_core::{download, packages::List, update::{ASSETS, File, Release, parse_version}};
 use sha2::{Digest, Sha256};
 use std::{env, fs, io, path::{Path, PathBuf}, process::Command};
 
@@ -30,7 +31,8 @@ fn main() -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["dist", platform] => dist(platform),
         ["publish", tag] => publish(tag),
-        _ => bail!("uso: cargo xtask dist <{}> | publish <vX.Y.Z>", TARGETS.map(|t| t.0).join("|")),
+        ["packages"] => packages(),
+        _ => bail!("uso: cargo xtask dist <{}> | publish <vX.Y.Z> | packages", TARGETS.map(|t| t.0).join("|")),
     }
 }
 
@@ -133,6 +135,26 @@ fn publish(tag: &str) -> Result<()> {
     // file is up.
     run(gh(&["release", "upload", tag, "--clobber"]).args(&programs))?;
     run(gh(&["release", "upload", tag, "--clobber"]).arg(latest))
+}
+
+/// Checks that every file users may download is where the list says, with
+/// the size it says.
+fn packages() -> Result<()> {
+    let list: List = serde_json::from_slice(&fs::read("crates/core/data/packages.json")?)?;
+    let mut bad = 0;
+    for p in &list.packages {
+        for (platform, b) in &p.builds {
+            let r = if b.sha256.is_empty() {
+                download::published(&b.url).map(|f| f.0)
+            } else {
+                download::size(&b.url).and_then(|n| if n == b.size { Ok(n) } else { bail!("mide {n} bytes y no {}", b.size) })
+            };
+            bad += r.is_err() as usize;
+            println!("{} {} {platform}: {}", p.name, p.version, r.map_or_else(|e| format!("MAL: {e:#}\n  {}", b.url), |n| format!("bien ({:.1} MB)", n as f64 / 1e6)));
+        }
+    }
+    ensure!(bad == 0, "{bad} descargas no están bien: corrige crates/core/data/packages.json y su fecha");
+    Ok(())
 }
 
 /// `latest.json` for the programs in a folder, over what the same version
