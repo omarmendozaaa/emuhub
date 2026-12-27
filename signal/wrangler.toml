@@ -2,8 +2,11 @@
 # invitado intercambian sus direcciones para abrir el túnel. No pasa vídeo ni
 # mandos por aquí, solo unos pocos mensajes por sala.
 name = "emuhub-signal"
-main = "src/index.js"
+main = "build/index.js"
 compatibility_date = "2026-11-01"
+
+[build]
+command = "sh build.sh"
 
 [[durable_objects.bindings]]
 name = "ROOMS"

@@ -1,5 +1,7 @@
-build/bin
+/target
+/dist
 node_modules
-frontend/dist
-internal/bundle/data/
-dist/
+.wrangler
+.dev.vars
+signal/build
+signal/target

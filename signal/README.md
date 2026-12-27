@@ -6,7 +6,7 @@ WebSocket, intercambian sus direcciones (candidatos ICE) y desde ahí conectan d
 ellos, sin abrir puertos en el router ni en el firewall. Cada sala son unos pocos mensajes de unos
 KB: el vídeo y los mandos nunca pasan por aquí.
 
-Es un Cloudflare Worker con un Durable Object por sala, y cabe de sobra en el plan gratuito: los
+Es un Cloudflare Worker escrito en Rust, con un Durable Object por sala, y cabe de sobra en el plan gratuito: los
 WebSockets usan la API de hibernación, así que una sala abierta y en silencio no consume nada.
 Cada grupo de amigos monta el suyo en un par de minutos.
 
@@ -19,10 +19,12 @@ Cada grupo de amigos monta el suyo en un par de minutos.
 1. Pulsa el botón e inicia sesión en Cloudflare (la cuenta gratuita sirve).
 2. Cuando pida `ACCESS_KEY`, escribe una clave larga y apúntala (por ejemplo, la salida de
    `openssl rand -hex 16`). Solo la usarás tú, para hostear.
-3. Al terminar, Cloudflare muestra la dirección del Worker, del tipo
+3. Al terminar (unos minutos: compila el servidor), Cloudflare muestra la dirección del Worker, del tipo
    `https://emuhub-signal.<tu-subdominio>.workers.dev`.
 
 ### Desde la terminal
+
+Con [Node.js](https://nodejs.org) y [Rust](https://rustup.rs):
 
 ```sh
 cd signal
@@ -42,7 +44,7 @@ curl https://emuhub-signal.<tu-subdominio>.workers.dev/
 ## Usarlo en EmuHub
 
 Quien hostea pone la dirección y la clave en *Ajustes → Jugar con amigos → Servidor de salas*, cada
-una en su campo, y pulsa **Guardar**:
+una en su campo:
 
 - **Dirección**: `https://emuhub-signal.<tu-subdominio>.workers.dev`
 - **Clave de acceso**: la que pusiste con `wrangler secret put ACCESS_KEY` (vacía si no tiene)
@@ -64,9 +66,10 @@ Sin la clave correcta el servidor responde 403 al anfitrión. Para cambiarla, re
 ```sh
 cd signal
 printf 'ACCESS_KEY=prueba\n' > .dev.vars     # opcional
+npm install
 npx wrangler dev --port 8787
 # en otra terminal, desde la raíz del repositorio:
-EMUHUB_SIGNAL_URL='http://127.0.0.1:8787/?key=prueba' go test ./internal/remote/ -run TestTunnel -v
+EMUHUB_SIGNAL_URL='http://127.0.0.1:8787/?key=prueba' cargo test -p emuhub-remote tunnel
 ```
 
 ## Enlaces de sala
