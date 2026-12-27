@@ -19,8 +19,9 @@ use std::{env, fs, io, path::{Path, PathBuf}, process::Command};
 /// Each platform and the Rust target that builds it.
 const TARGETS: [(&str, &str); 4] = [
     ("linux-amd64", "x86_64-unknown-linux-gnu"),
-    // Builds on Linux too, with MinGW.
-    ("windows-amd64", "x86_64-pc-windows-gnu"),
+    // From Linux, with MinGW, only to try things out: what is published is
+    // built on Windows.
+    ("windows-amd64", if cfg!(windows) { "x86_64-pc-windows-msvc" } else { "x86_64-pc-windows-gnu" }),
     ("darwin-arm64", "aarch64-apple-darwin"),
     ("darwin-amd64", "x86_64-apple-darwin"),
 ];
@@ -73,6 +74,10 @@ fn dist(platform: &str) -> Result<()> {
         }
         None => build.env_remove("EMUHUB_VERSION"),
     };
+    if target.ends_with("msvc") {
+        // Otherwise it needs a Visual C++ that not every Windows has.
+        build.env("RUSTFLAGS", "-C target-feature=+crt-static");
+    }
     run(&mut build)?;
 
     let built = env::var_os("CARGO_TARGET_DIR").map_or("target".into(), PathBuf::from).join(target).join("release");

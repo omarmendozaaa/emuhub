@@ -21,15 +21,22 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y $LINUX_LIBS
-      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_LIBS
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       - name: Room server
+        if: runner.os == 'Linux'
         run: cargo test --locked
         working-directory: signal
 
@@ -40,14 +47,16 @@ jobs:
         include:
           # Ubuntu 22.04 keeps glibc old enough for most friends' distros.
           - platform: linux-amd64
-            target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
           - platform: windows-amd64
-            target: x86_64-pc-windows-gnu
-    runs-on: ubuntu-22.04
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y $LINUX_LIBS gcc-mingw-w64-x86-64
-      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_LIBS
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.platform }}
@@ -62,21 +71,12 @@ jobs:
           path: dist/*
           compression-level: 0
           retention-days: ${{ startsWith(github.ref, 'refs/tags/') && 30 || 7 }}
-
-  # Built on Linux, so nothing before this has opened it on a real Windows.
-  open-on-windows:
-    needs: build
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: EmuHub-windows-amd64
-          path: dist
-      - run: build/windows/check.ps1 dist/EmuHub-windows-x64.exe check
+      - name: Open it
+        if: runner.os == 'Windows'
+        run: build/windows/check.ps1 dist/EmuHub-windows-x64.exe check
         shell: pwsh
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && runner.os == 'Windows'
         with:
           name: windows-check
           path: check
@@ -84,7 +84,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build, open-on-windows]
+    needs: [test, build]
     runs-on: ubuntu-22.04
     permissions:
       contents: write

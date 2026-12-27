@@ -1,0 +1,32 @@
+# Temporary: where does the Windows program built with MinGW crash?
+name: diagnose
+on: { push: { branches: ["claude/**"] } }
+jobs:
+  gnu:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04, ubuntu-24.04] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev gcc-mingw-w64-x86-64
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu && rustup default stable
+      - run: CARGO_PROFILE_RELEASE_STRIP=false cargo xtask dist windows-amd64
+      - uses: actions/upload-artifact@v4
+        with: { name: "gnu-${{ matrix.os }}", path: dist/*, retention-days: 1 }
+  debug:
+    needs: gnu
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04, ubuntu-24.04] } }
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: "gnu-${{ matrix.os }}", path: dist }
+      - run: build/windows/check.ps1 dist/EmuHub-windows-x64.exe check
+        shell: pwsh
+        continue-on-error: true
+      - shell: pwsh
+        run: |
+          $sys = Get-ChildItem "C:\Program Files*\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($sys) { $j = Start-Job { param($c,$e) & $c -g -G -c ".lastevent; r; u rip-10 L8; kn 30; q" $e } -ArgumentList $sys.FullName, (Resolve-Path dist/EmuHub-windows-x64.exe).Path; Wait-Job $j -Timeout 60; Receive-Job $j | Select-Object -Last 90 } else { "no cdb" }
+      - shell: bash
+        run: |
+          which gdb && timeout 60 gdb -batch -ex run -ex bt -ex 'info registers' -ex 'x/6i $pc' dist/EmuHub-windows-x64.exe 2>&1 | tail -80

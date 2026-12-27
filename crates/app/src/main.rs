@@ -7,6 +7,7 @@ mod game;
 mod glyphs;
 mod images;
 mod input;
+mod report;
 mod room;
 mod single;
 mod sound;
@@ -14,14 +15,27 @@ mod theme;
 mod ui;
 mod updates;
 
+use anyhow::Context;
 use eframe::egui;
 use emuhub_core::{Store, links, update};
+use std::{panic::catch_unwind, process::ExitCode};
 
 /// Identifies EmuHub to the desktop and to its other instances.
 const APP_ID: &str = "io.github.omarmendozaaa.emuhub";
 
-fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,emuhub=info,emuhub_core=info,emuhub_remote=info")).init();
+fn main() -> ExitCode {
+    report::start();
+    let r = catch_unwind(run).unwrap_or_else(|p| Err(anyhow::anyhow!("error interno: {}", report::words(&*p))));
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            report::fatal(&e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let link = links::from_args(std::env::args().skip(1));
     // After an update, the new EmuHub starts while the old one is closing.
     update::wait_for_previous();
@@ -29,18 +43,7 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     };
     update::cleanup();
-    let store = match Store::open() {
-        Ok(s) => s,
-        Err(e) => {
-            // Without its library there is no window to show this in.
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("EmuHub")
-                .set_description(format!("No se pudo abrir la biblioteca: {e:#}"))
-                .show();
-            return Err(e);
-        }
-    };
+    let store = Store::open().context("no se pudo abrir la biblioteca")?;
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
