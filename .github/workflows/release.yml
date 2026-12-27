@@ -63,9 +63,28 @@ jobs:
           compression-level: 0
           retention-days: ${{ startsWith(github.ref, 'refs/tags/') && 30 || 7 }}
 
+  # Built on Linux, so nothing before this has opened it on a real Windows.
+  open-on-windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: EmuHub-windows-amd64
+          path: dist
+      - run: build/windows/check.ps1 dist/EmuHub-windows-x64.exe check
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-check
+          path: check
+          retention-days: 7
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build]
+    needs: [test, build, open-on-windows]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
