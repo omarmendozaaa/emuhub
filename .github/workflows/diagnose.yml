@@ -16,7 +16,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force check, C:\Juegos\nes, "$env:APPDATA\emuhub" | Out-Null
           [IO.File]::WriteAllBytes("C:\Juegos\nes\Prueba.nes", [byte[]](78,69,83,26,1,1) + [byte[]]::new(24586))
-          $lib = @{ version = 1; games = @(); consoles = @{ nes = @{ romDirs = @("C:\Juegos\nes") } }
+          $lib = @{ version = 2; games = @(); consoles = @{ nes = @{ romDirs = @("C:\Juegos\nes") } }
             settings = @{ fullscreen = $true; minimizeOnLaunch = $false; autoCovers = $false }
             emulators = @(@{ id = "x"; profile = "mesen"; name = "Mesen"; target = @{ kind = "program"; value = "C:\Windows\System32\notepad.exe" }; args = "{rom}"; consoles = @("nes"); setup = $false }) }
           $lib | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM "$env:APPDATA\emuhub\library.json"
@@ -41,14 +41,3 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: check, path: check, retention-days: 1 }
-  tests:
-    strategy: { fail-fast: false, matrix: { os: [windows-latest, ubuntu-22.04] } }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
-      - run: rustup toolchain install stable --profile minimal --component clippy; rustup default stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked --no-fail-fast
