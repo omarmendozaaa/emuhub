@@ -19,9 +19,7 @@ use std::{env, fs, io, path::{Path, PathBuf}, process::Command};
 /// Each platform and the Rust target that builds it.
 const TARGETS: [(&str, &str); 4] = [
     ("linux-amd64", "x86_64-unknown-linux-gnu"),
-    // From Linux, with MinGW, only to try things out: what is published is
-    // built on Windows.
-    ("windows-amd64", if cfg!(windows) { "x86_64-pc-windows-msvc" } else { "x86_64-pc-windows-gnu" }),
+    ("windows-amd64", "x86_64-pc-windows-msvc"),
     ("darwin-arm64", "aarch64-apple-darwin"),
     ("darwin-amd64", "x86_64-apple-darwin"),
 ];
@@ -59,6 +57,9 @@ fn version() -> Option<String> {
 
 fn dist(platform: &str) -> Result<()> {
     let target = TARGETS.iter().find(|t| t.0 == platform).context("plataforma desconocida")?.1;
+    // What MinGW links crashes as soon as Windows loads it somewhere other
+    // than where it asked, which is nearly always; Wine does not show it.
+    ensure!(cfg!(windows) || !platform.starts_with("windows"), "el programa de Windows se compila en Windows");
     let asset = ASSETS.iter().find(|a| a.0 == platform).context("plataforma sin nombre")?.1;
     let version = version();
     println!("EmuHub {} para {platform}", version.as_deref().unwrap_or("de desarrollo"));

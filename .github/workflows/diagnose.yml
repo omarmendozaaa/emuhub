@@ -1,32 +1,36 @@
-# Temporary: where does the Windows program built with MinGW crash?
+# Temporary: shows how EmuHub looks on a real Windows.
 name: diagnose
 on: { push: { branches: ["claude/**"] } }
 jobs:
-  gnu:
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04, ubuntu-24.04] } }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev gcc-mingw-w64-x86-64
-      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu && rustup default stable
-      - run: CARGO_PROFILE_RELEASE_STRIP=false cargo xtask dist windows-amd64
-      - uses: actions/upload-artifact@v4
-        with: { name: "gnu-${{ matrix.os }}", path: dist/*, retention-days: 1 }
-  debug:
-    needs: gnu
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04, ubuntu-24.04] } }
+  look:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: "gnu-${{ matrix.os }}", path: dist }
-      - run: build/windows/check.ps1 dist/EmuHub-windows-x64.exe check
-        shell: pwsh
-        continue-on-error: true
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: windows-amd64 }
+      - run: cargo xtask dist windows-amd64
       - shell: pwsh
         run: |
-          $sys = Get-ChildItem "C:\Program Files*\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($sys) { $j = Start-Job { param($c,$e) & $c -g -G -c ".lastevent; r; u rip-10 L8; kn 30; q" $e } -ArgumentList $sys.FullName, (Resolve-Path dist/EmuHub-windows-x64.exe).Path; Wait-Job $j -Timeout 60; Receive-Job $j | Select-Object -Last 90 } else { "no cdb" }
-      - shell: bash
-        run: |
-          which gdb && timeout 60 gdb -batch -ex run -ex bt -ex 'info registers' -ex 'x/6i $pc' dist/EmuHub-windows-x64.exe 2>&1 | tail -80
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($n) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $ms = New-Object System.IO.MemoryStream
+            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            $s = [Convert]::ToBase64String($ms.ToArray())
+            for ($i = 0; $i -lt $s.Length; $i += 4000) { Write-Host "PIC$n $($s.Substring($i, [Math]::Min(4000, $s.Length - $i)))" }
+          }
+          $p = Start-Process dist/EmuHub-windows-x64.exe -PassThru; $null = $p.Handle
+          Start-Sleep 8; Shot 1
+          (New-Object -ComObject WScript.Shell).AppActivate($p.Id); Start-Sleep 1
+          [System.Windows.Forms.SendKeys]::SendWait("{F10}"); Start-Sleep 2; Shot 2
+          # Opening it again must hand over to this one and leave.
+          $q = Start-Process dist/EmuHub-windows-x64.exe -PassThru; $null = $q.Handle
+          "second one left: $($q.WaitForExit(8000)) $($q.ExitCode); first still open: $(-not $p.HasExited)"
+          $null = $p.CloseMainWindow(); "closed by the user: $($p.WaitForExit(8000)) $($p.ExitCode)"
+          Get-Content $env:APPDATA\emuhub\emuhub.log
+      - run: dumpbin 2>$null; (Get-Item dist/*.exe).Length
+        shell: pwsh

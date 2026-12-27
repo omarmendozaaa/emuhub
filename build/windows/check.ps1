@@ -19,6 +19,10 @@ $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
 [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
 $bmp.Save("$Out\screen.png")
+# A window that draws nothing is all of one colour.
+$colors = @{}
+foreach ($x in 0..63) { foreach ($y in 0..39) { $colors[$bmp.GetPixel(($x + .5) * $b.Width / 64, ($y + .5) * $b.Height / 40).ToArgb()] = 1 } }
+Write-Host "screen: $($b.Width)x$($b.Height), $($colors.Count) colours"
 Write-Host "--- stderr"; Get-Content "$Out\stderr.txt"
 Write-Host "--- log"; Get-Content "$env:APPDATA\emuhub\emuhub.log" -ErrorAction SilentlyContinue
 Write-Host "--- events"

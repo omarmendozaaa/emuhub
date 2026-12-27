@@ -18,7 +18,7 @@ mod updates;
 use anyhow::Context;
 use eframe::egui;
 use emuhub_core::{Store, links, update};
-use std::{panic::catch_unwind, process::ExitCode};
+use std::{cell::Cell, panic::catch_unwind, process::ExitCode, rc::Rc};
 
 /// Identifies EmuHub to the desktop and to its other instances.
 const APP_ID: &str = "io.github.omarmendozaaa.emuhub";
@@ -45,16 +45,52 @@ fn run() -> anyhow::Result<()> {
     update::cleanup();
     let store = Store::open().context("no se pudo abrir la biblioteca")?;
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png"))?;
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("EmuHub")
-            .with_app_id(APP_ID)
-            .with_icon(icon)
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([640.0, 400.0])
-            .with_fullscreen(store.settings().fullscreen),
-        ..Default::default()
-    };
-    let run = eframe::run_native("EmuHub", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, store, instance, link)))));
-    run.map_err(|e| anyhow::anyhow!("no se pudo abrir la ventana: {e}"))
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("EmuHub")
+        .with_app_id(APP_ID)
+        .with_icon(icon)
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([640.0, 400.0])
+        .with_fullscreen(store.settings().fullscreen);
+    // Whatever draws the window, what EmuHub starts with is used once.
+    let start = Rc::new(Cell::new(Some((store, instance, link))));
+    let mut problems = vec![];
+    for (name, options) in renderers() {
+        let options = eframe::NativeOptions { viewport: viewport.clone(), ..options };
+        let taken = start.clone();
+        let app = eframe::run_native(
+            "EmuHub",
+            options,
+            Box::new(move |cc| {
+                log::info!("ventana con {name}");
+                let (store, instance, link) = taken.take().ok_or("EmuHub ya estaba en marcha")?;
+                Ok(Box::new(app::App::new(cc, store, instance, link)))
+            }),
+        );
+        let Err(e) = app else { return Ok(()) };
+        log::warn!("{name}: {e}");
+        problems.push(format!("{name}: {e}"));
+        let left = start.take();
+        if left.is_none() {
+            break;
+        }
+        start.set(left);
+    }
+    anyhow::bail!("no se pudo abrir la ventana. {}", problems.join(". "))
+}
+
+/// The ways to draw the window, the best first.
+fn renderers() -> Vec<(&'static str, eframe::NativeOptions)> {
+    let opengl = ("OpenGL", eframe::NativeOptions { renderer: eframe::Renderer::Glow, ..Default::default() });
+    #[cfg(windows)]
+    {
+        let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+        // The games need the fast one more.
+        setup.power_preference = wgpu::PowerPreference::LowPower;
+        let mut direct3d = eframe::NativeOptions { renderer: eframe::Renderer::Wgpu, ..Default::default() };
+        direct3d.wgpu_options.wgpu_setup = setup.into();
+        vec![("Direct3D 12", direct3d), opengl]
+    }
+    #[cfg(not(windows))]
+    vec![opengl]
 }

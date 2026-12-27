@@ -99,6 +99,8 @@ siguen en tu equipo y aparecen en la lista como los demás. Desde ahora los actu
 Abajo siempre se ve qué hace cada botón. Para escribir sale un teclado que se maneja con el mando; si usas el
 del equipo, escribe directamente. En un mando de Nintendo, A elige y B vuelve, como en sus consolas.
 
+Si algo no va, el registro está en `~/.config/emuhub/emuhub.log` (en Windows, `%AppData%\emuhub\emuhub.log`).
+
 ## Jugar con amigos
 
 A cualquier juego con multijugador local. **Solo el anfitrión necesita el juego**: su equipo lo ejecuta y emite
@@ -144,7 +146,7 @@ Con [Rust](https://rustup.rs) y, en Linux, `libasound2-dev` y `libudev-dev`:
 cargo run -p emuhub                  # desarrollo
 cargo test --workspace               # pruebas
 cargo xtask dist linux-amd64         # programa para publicar, en dist/
-cargo xtask dist windows-amd64       # también desde Linux, con gcc-mingw-w64-x86-64
+cargo xtask dist windows-amd64       # en Windows, con las herramientas de C++ de Visual Studio
 cargo xtask dist darwin-arm64        # en un Mac (o darwin-amd64)
 ```
 

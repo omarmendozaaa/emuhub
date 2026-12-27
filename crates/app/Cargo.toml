@@ -25,4 +25,7 @@ winresource = "0.1"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+# Direct3D comes with Windows; a recent enough OpenGL depends on the drivers.
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
