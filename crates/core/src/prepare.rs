@@ -3,7 +3,7 @@
 //! as which player. See [`crate::catalog::Setup`] and
 //! [`crate::catalog::Seats`].
 
-use crate::{catalog::{IniSeats, RetroArchSeats, Seats, Setup, seed}, emulator::{Emulator, Invocation}, ini, paths};
+use crate::{catalog::{IniSeats, PerOs, RetroArchSeats, Seats, Setup, Snes9xSeats, seed}, emulator::{Emulator, Invocation}, ini, paths};
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
@@ -14,7 +14,7 @@ const BACKUP: &str = ".antes-de-sala";
 
 fn setup(e: &Emulator) -> Option<(&'static Setup, PathBuf)> {
     let s = e.profile()?.setup.as_ref()?;
-    e.setup.then(|| (s, PathBuf::from(e.expand(&s.config))))
+    Some((s, PathBuf::from(e.expand(s.config.here()?)))).filter(|_| e.setup)
 }
 
 fn backup(config: &std::path::Path) -> PathBuf {
@@ -33,11 +33,14 @@ pub fn prepare(e: &Emulator) -> Result<()> {
 
 fn prepare_with(s: &Setup, path: &std::path::Path, screensaver: Option<bool>) -> Result<()> {
     let exists = path.exists();
+    if exists && s.settings.is_empty() && s.profiles.is_none() && s.controls.is_none() && s.screensaver.is_none() {
+        return Ok(());
+    }
     let current = if exists {
         String::from_utf8(std::fs::read(path)?).with_context(|| format!("{} no es texto UTF-8", path.display()))?
     } else {
         std::fs::create_dir_all(path.parent().context("ruta sin carpeta")?)?;
-        s.template.as_deref().map_or("", seed).to_string()
+        s.template.as_ref().and_then(PerOs::here).map_or("", seed).to_string()
     };
     let mut new = current.clone();
     for [section, key, value] in &s.settings {
@@ -89,6 +92,18 @@ fn ini_seats(e: &Emulator) -> Option<(&'static IniSeats, PathBuf)> {
     }
 }
 
+fn snes9x_seats(e: &Emulator) -> Option<(&'static Snes9xSeats, PathBuf)> {
+    match e.profile()?.seats.as_ref()? {
+        Seats::Snes9x(s) if e.setup => Some((s, PathBuf::from(e.expand(s.config.here()?)))).filter(|(_, p)| p.is_file()),
+        _ => None,
+    }
+}
+
+/// The emulator's own file that holds who each player is, if it has one.
+fn seats_file(e: &Emulator) -> Option<PathBuf> {
+    ini_seats(e).map(|s| s.1).or_else(|| snes9x_seats(e).map(|s| s.1))
+}
+
 fn retroarch_seats(e: &Emulator) -> Option<&'static RetroArchSeats> {
     match e.profile()?.seats.as_ref()? {
         // The user's own would take the place of EmuHub's.
@@ -100,7 +115,7 @@ fn retroarch_seats(e: &Emulator) -> Option<&'static RetroArchSeats> {
 /// Whether EmuHub decides who each player is. Otherwise the emulator numbers
 /// the gamepads as they come.
 pub fn seats_players(e: &Emulator) -> bool {
-    ini_seats(e).is_some() || retroarch_seats(e).is_some()
+    seats_file(e).is_some() || retroarch_seats(e).is_some()
 }
 
 /// Whether more than two can play with it on a console made for two.
@@ -120,11 +135,16 @@ fn core_multitap(e: &Emulator, console: &str) -> Option<&'static Vec<String>> {
 pub fn apply_seats(e: &Emulator, console: &str, players: &[Plays], run: &mut Invocation) -> Result<()> {
     let last = players.iter().rposition(|p| *p != Plays::Nobody).context("nadie va a jugar")?;
     let players = &players[..=last];
-    if let Some((s, path)) = ini_seats(e) {
+    if let Some(path) = seats_file(e) {
         restore_seats(e)?;
         let current = std::fs::read_to_string(&path)?;
+        let new = match (ini_seats(e), snes9x_seats(e)) {
+            (Some((s, _)), _) => in_ini(s, &current, players)?,
+            (_, Some((s, _))) => for_snes9x(s, &current, players)?,
+            _ => current.clone(),
+        };
         std::fs::write(backup(&path), &current)?;
-        std::fs::write(&path, in_ini(s, &current, players)?)?;
+        std::fs::write(&path, new)?;
     } else if retroarch_seats(e).is_some() {
         let config = paths::data_dir().join("sitios-retroarch.cfg");
         std::fs::create_dir_all(paths::data_dir())?;
@@ -135,6 +155,43 @@ pub fn apply_seats(e: &Emulator, console: &str, players: &[Plays], run: &mut Inv
         run.add_first(&e.target, format!("--appendconfig={}", config.display()));
     }
     Ok(())
+}
+
+/// Snes9x for Windows takes either the keyboard or a gamepad for a player,
+/// not both: whoever plays alone gets the one there is. The buttons the user
+/// changed stay while it is the same kind.
+pub fn use_device(e: &Emulator, gamepad: bool) -> Result<()> {
+    let Some((s, path)) = snes9x_seats(e) else { return Ok(()) };
+    let current = std::fs::read_to_string(&path)?;
+    let up = current.lines().map(str::trim).find(|l| l.starts_with("Joypad1:Up ") || l.starts_with("Joypad1:Up="));
+    if up.is_some_and(|l| l.contains("(J")) != gamepad {
+        std::fs::write(&path, for_snes9x(s, &current, &[if gamepad { Plays::Pad(0) } else { Plays::Keyboard }])?)?;
+    }
+    Ok(())
+}
+
+fn for_snes9x(s: &Snes9xSeats, ini: &str, players: &[Plays]) -> Result<String> {
+    // More would need its multitap.
+    const MOST: usize = 2;
+    if players.len() > MOST {
+        bail!("no caben {} jugadores", players.len());
+    }
+    let all = ini::sections(seed(&s.controls));
+    let (head, lines) = &all[0];
+    let section = head.trim_matches(['[', ']']);
+    let mut new = ini.to_string();
+    for n in 1..=MOST {
+        let own = format!("Joypad{n}:");
+        new = ini::drop_bindings(&new, section, &own);
+        let entries = match players.get(n - 1) {
+            Some(Plays::Pad(i)) => lines.iter().filter(|l| l.starts_with("Joypad1:")).map(|l| l.replace("Joypad1:", &own).replace("(J0)", &format!("(J{i})"))).collect(),
+            // Without buttons, Snes9x gives it the ones it comes with.
+            Some(Plays::Keyboard) => vec![format!("{own}Enabled = TRUE")],
+            _ => vec![format!("{own}Enabled = FALSE")],
+        };
+        new = ini::insert(&new, section, &entries);
+    }
+    Ok(new)
 }
 
 fn in_ini(s: &IniSeats, ini: &str, players: &[Plays]) -> Result<String> {
@@ -208,7 +265,7 @@ fn for_retroarch(players: &[Plays]) -> String {
 /// Puts back the config that [`apply_seats`] set aside, if any. Safe to call
 /// at any time, including after a crash left a game's seats in place.
 pub fn restore_seats(e: &Emulator) -> Result<()> {
-    if let Some((_, path)) = ini_seats(e) {
+    if let Some(path) = seats_file(e) {
         let b = backup(&path);
         if b.exists() {
             std::fs::rename(b, path).with_context(|| format!("no se pudo restaurar la configuración de {}", e.name))?;
@@ -318,6 +375,43 @@ mod tests {
     }
 
     #[test]
+    fn first_run_of_the_others() {
+        let (_d, e, path) = emulator("pcsx2");
+        prepare(&e).unwrap();
+        let cfg = std::fs::read_to_string(&path).unwrap();
+        assert!(path.ends_with("inis/PCSX2.ini") && section(&cfg, "UI").contains(&"SetupWizardIncomplete = false"));
+        for l in ["Type = DualShock2", "Cross = SDL-0/FaceSouth", "Cross = Keyboard/K"] {
+            assert!(section(&cfg, "Pad1").contains(&l), "{l}");
+        }
+        assert!(section(&cfg, "Pad2").contains(&"Type = DualShock2") && seats_players(&e));
+
+        // Mesen's is only written when there is none.
+        let (_d, e, path) = emulator("mesen");
+        prepare(&e).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Mapping1"));
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        prepare(&e).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe]);
+    }
+
+    #[test]
+    fn devices_in_snes9x() {
+        let Some(Seats::Snes9x(s)) = &catalog::profile("snes9x").unwrap().seats else { panic!() };
+        let mine = "[Controls\\Win]\nJoypad1:A = V\nJoypad1Turbo:A = Z\nJoypad2:Up = I\n[Otra]\nJoypad1:A = 1\n";
+        let one = for_snes9x(s, mine, &[Pad(2)]).unwrap();
+        let c = section(&one, "Controls\\Win");
+        for l in ["Joypad1:Enabled = TRUE", "Joypad1:Up = (J2)POV Up", "Joypad1:B = (J2)Button 0", "Joypad1Turbo:A = Z", "Joypad2:Enabled = FALSE"] {
+            assert!(c.contains(&l), "{l}\n{one}");
+        }
+        assert!(!c.contains(&"Joypad1:A = V") && !c.contains(&"Joypad2:Up = I") && section(&one, "Otra") == ["Joypad1:A = 1"]);
+        let two = for_snes9x(s, &one, &[Keyboard, Pad(0)]).unwrap();
+        let c = section(&two, "Controls\\Win");
+        assert_eq!(c.iter().filter(|l| l.starts_with("Joypad1:")).collect::<Vec<_>>(), [&"Joypad1:Enabled = TRUE"]);
+        assert!(c.contains(&"Joypad2:A = (J0)Button 1"));
+        assert!(for_snes9x(s, "", &[Pad(0); 3]).is_err());
+    }
+
+    #[test]
     fn seats_in_pcsx2() {
         let d = tempfile::tempdir().unwrap();
         let mut e = Emulator::from_profile(catalog::profile("pcsx2").unwrap(), Target::Program("sh".into()));
@@ -330,7 +424,7 @@ mod tests {
         apply_seats(&e, "ps2", &[Pad(0), Pad(1), Pad(3)], &mut e.open().unwrap()).unwrap();
         let cfg = std::fs::read_to_string(&path).unwrap();
         assert!(section(&cfg, "Pad").contains(&"MultitapPort1 = true"));
-        assert!(section(&cfg, "Pad4").contains(&"Type = DualShock2") && section(&cfg, "Pad4").contains(&"Cross = SDL-3/A"));
+        assert!(section(&cfg, "Pad4").contains(&"Type = DualShock2") && section(&cfg, "Pad4").contains(&"Cross = SDL-3/FaceSouth"));
         assert!(section(&cfg, "Pad1").contains(&"Cross = Keyboard/K"));
     }
 

@@ -19,6 +19,9 @@ regex = "1"
 percent-encoding = "2"
 walkdir = "2"
 ureq = { version = "3", features = ["platform-verifier"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+sevenz-rust2 = { version = "0.20.2", default-features = false }
+flate2 = "1.1.11"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -41,6 +41,15 @@ pub fn get(url: &str, limit: u64) -> Result<Vec<u8>> {
 /// download cut short continues the next time; `dst` only appears once its
 /// size and SHA-256 match. `progress` gets the bytes so far.
 pub fn file(url: &str, dst: &Path, size: u64, sha: &str, mut progress: impl FnMut(u64)) -> Result<()> {
+    file_while(url, dst, size, sha, |n| {
+        progress(n);
+        true
+    })
+}
+
+/// The same, for as long as `progress` says so. What there is when it says no
+/// is kept for the next time.
+pub fn file_while(url: &str, dst: &Path, size: u64, sha: &str, mut progress: impl FnMut(u64) -> bool) -> Result<()> {
     let sha = sha.trim_start_matches("sha256:").to_lowercase();
     if size == 0 || sha.len() != 64 {
         bail!("descarga sin tamaño o suma de comprobación");
@@ -56,7 +65,7 @@ pub fn file(url: &str, dst: &Path, size: u64, sha: &str, mut progress: impl FnMu
     Ok(std::fs::rename(part, dst)?)
 }
 
-fn fetch(url: &str, part: &Path, size: u64, progress: &mut dyn FnMut(u64)) -> Result<()> {
+fn fetch(url: &str, part: &Path, size: u64, progress: &mut dyn FnMut(u64) -> bool) -> Result<()> {
     let mut f = File::options().create(true).append(false).truncate(false).write(true).open(part)?;
     let mut have = f.seek(SeekFrom::End(0))?;
     if have == size {
@@ -109,9 +118,49 @@ fn fetch(url: &str, part: &Path, size: u64, progress: &mut dyn FnMut(u64)) -> Re
         }
         f.write_all(&chunk)?;
         done += chunk.len() as u64;
-        progress(done);
+        if !progress(done) {
+            f.sync_all()?;
+            bail!("la descarga se detuvo");
+        }
     }
     Ok(f.sync_all()?)
+}
+
+/// The size and SHA-256 GitHub gives now for a file of a release, for the
+/// projects that publish every version at the same address.
+pub fn published(url: &str) -> Result<(u64, String)> {
+    #[derive(serde::Deserialize)]
+    struct Release {
+        assets: Vec<Asset>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Asset {
+        name: String,
+        size: u64,
+        digest: Option<String>,
+    }
+    let (api, name) = release_api(url).context("no se sabe la suma de comprobación del archivo")?;
+    let r: Release = serde_json::from_slice(&get(&api, 4 << 20).context("no se pudo preguntar a GitHub por la versión actual")?)?;
+    let a = r.assets.into_iter().find(|a| a.name == name).with_context(|| format!("{name} ya no está publicado"))?;
+    let sha = a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).context("GitHub no da la suma de comprobación del archivo")?;
+    Ok((a.size, sha.to_string()))
+}
+
+/// Where GitHub describes the release a file is in, and the file's name.
+fn release_api(url: &str) -> Option<(String, &str)> {
+    let parts: Vec<&str> = url.strip_prefix("https://github.com/")?.split('/').collect();
+    let [owner, repo, "releases", "download", tag, name] = parts[..] else { return None };
+    Some((format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}"), name))
+}
+
+/// The size of a file that is not going to be downloaded.
+pub fn size(url: &str) -> Result<u64> {
+    let r = AGENT.head(url).config().timeout_global(Some(Duration::from_secs(40))).build().call().context("no se pudo conectar")?;
+    if r.status() != StatusCode::OK {
+        bail!("HTTP {}", r.status().as_u16());
+    }
+    let n = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok());
+    n.context("sin tamaño")
 }
 
 /// The hex SHA-256 of a file.
@@ -125,6 +174,13 @@ pub fn sha256(path: &Path) -> Result<String> {
 pub(crate) mod tests {
     use super::*;
     use std::{io::{BufRead, BufReader}, net::TcpListener};
+
+    #[test]
+    fn asks_the_right_release() {
+        let url = "https://github.com/a/b/releases/download/latest/c.AppImage";
+        assert_eq!(release_api(url), Some(("https://api.github.com/repos/a/b/releases/tags/latest".into(), "c.AppImage")));
+        assert_eq!(release_api("https://github.com/a/b/archive/c.zip"), None);
+    }
 
     /// A tiny HTTP server: `f` gets the path and the Range start.
     pub(crate) fn serve(f: impl Fn(&str, Option<usize>) -> (u16, Vec<u8>) + Send + 'static) -> String {

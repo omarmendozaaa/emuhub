@@ -2,7 +2,7 @@
 //! boxes look like. Which emulator runs them is up to the user.
 
 /// A supported platform.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Console {
     pub id: &'static str,
     pub name: &'static str,

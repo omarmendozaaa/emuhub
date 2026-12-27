@@ -17,7 +17,7 @@ fn u32_at(b: &[u8], i: usize) -> Option<usize> {
     Some(u32::from_le_bytes(b.get(i..i.checked_add(4)?)?.try_into().ok()?) as usize)
 }
 
-fn parse(b: &[u8]) -> Result<HashMap<String, String>> {
+pub(crate) fn parse(b: &[u8]) -> Result<HashMap<String, String>> {
     if b.len() < 20 || !b.starts_with(b"\0PSF") {
         bail!("PARAM.SFO inválido");
     }

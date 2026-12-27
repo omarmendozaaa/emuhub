@@ -74,6 +74,29 @@ impl Requirement {
     }
 }
 
+/// Copies the system files there are under a folder to where each console's
+/// go, and returns what they were.
+pub fn gather(dir: &Path) -> Result<Vec<&'static Requirement>> {
+    gather_to(dir, &bios_dir)
+}
+
+fn gather_to(dir: &Path, place: &dyn Fn(&str) -> PathBuf) -> Result<Vec<&'static Requirement>> {
+    let mut found: Vec<&'static Requirement> = vec![];
+    for e in walkdir::WalkDir::new(dir).max_depth(6).into_iter().filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.')).take(100_000).flatten() {
+        let Some(size) = e.metadata().ok().filter(|m| m.is_file()).map(|m| m.len()) else { continue };
+        let Some(r) = REQUIREMENTS.iter().find(|r| (r.valid)(e.path(), size)) else { continue };
+        let to = place(r.console).join(e.file_name());
+        if !to.exists() {
+            std::fs::create_dir_all(place(r.console))?;
+            std::fs::copy(e.path(), to)?;
+        }
+        if !found.iter().any(|f| f.id == r.id) {
+            found.push(r);
+        }
+    }
+    Ok(found)
+}
+
 /// Whether a file is a BIOS dump, wherever it is.
 pub fn is_bios(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| is_ps1_bios(path, m.len()) || is_ps2_bios(path, m.len()))
@@ -143,6 +166,21 @@ mod tests {
         assert!(req("ps2.bios").check(d.path()).is_err());
         write_sized(&d.path().join("ok.bin"), 4 << 20, &[(0x2700, b"RESET\0"), (0x2750, b"ROMVER")]);
         assert_eq!(req("ps2.bios").check(d.path()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn gathers_what_there_is() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_sized(&from.path().join("a/b/scph5501.bin"), 512 << 10, &[(0x108, b"Sony Computer Entertainment Inc.")]);
+        write_sized(&from.path().join("PS3UPDAT.PUP"), 64, &[(0, b"SCEUF")]);
+        write_sized(&from.path().join("x.bin"), 64, &[]);
+        let place = |c: &str| to.path().join(c);
+        for _ in 0..2 {
+            let mut found: Vec<&str> = gather_to(from.path(), &place).unwrap().iter().map(|r| r.id).collect();
+            found.sort();
+            assert_eq!(found, ["ps1.bios", "ps3.firmware"]);
+        }
+        assert!(to.path().join("ps1/scph5501.bin").is_file() && !to.path().join("ps2").exists());
     }
 
     #[test]

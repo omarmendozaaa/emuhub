@@ -40,6 +40,18 @@ impl Target {
         }
     }
 
+    /// The program a person chose. To macOS a program is a folder, with what
+    /// runs inside.
+    pub fn chosen(p: PathBuf) -> Self {
+        if !p.is_dir() {
+            return Target::Program(p);
+        }
+        let name = p.file_stem().unwrap_or_default().to_os_string();
+        let mut all: Vec<PathBuf> = std::fs::read_dir(p.join("Contents/MacOS")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| paths::is_program(p)).collect();
+        all.sort_by_key(|x| (x.file_name() != Some(&name), x.clone()));
+        Target::Program(all.into_iter().next().unwrap_or(p))
+    }
+
     /// The program to execute and the arguments that always come first.
     pub fn resolve(&self) -> Option<(PathBuf, Vec<String>)> {
         match self {
@@ -103,6 +115,19 @@ impl Emulator {
     /// A new entry for an emulator EmuHub does not know.
     pub fn custom(name: &str) -> Self {
         Emulator { profile: catalog::CUSTOM.into(), name: name.into(), args: "{rom}".into(), ..Default::default() }
+    }
+
+    /// A new entry for a program: what EmuHub knows of it, if it recognises
+    /// it, or one to fill in.
+    pub fn from_target(t: Target) -> Self {
+        if let Some(p) = catalog::recognise(&t) {
+            return Self::from_profile(p, t);
+        }
+        let name = match &t {
+            Target::Program(p) => p.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            Target::Flatpak(id) => id.rsplit('.').next().unwrap_or(id).to_string(),
+        };
+        Self { target: t, ..Self::custom(&name) }
     }
 
     /// What EmuHub knows about it, if anything.
@@ -237,12 +262,12 @@ impl Emulator {
     /// Fills in a libretro core for each console that lacks one.
     pub fn find_cores(&mut self) {
         let Some(p) = self.profile() else { return };
-        let dirs = crate::detect::core_dirs(self);
+        let dirs = core_dirs(self);
         for (console, names) in &p.cores {
             if self.cores.get(console).is_some_and(|c| c.is_file()) {
                 continue;
             }
-            let found = names.iter().flat_map(|n| dirs.iter().map(move |d| d.join(crate::detect::core_file(n)))).find(|p| p.is_file());
+            let found = names.iter().flat_map(|n| dirs.iter().map(move |d| d.join(core_file(n)))).find(|p| p.is_file());
             if let Some(f) = found {
                 self.cores.insert(console.clone(), f);
             }
@@ -273,6 +298,21 @@ impl Emulator {
         all.extend(args);
         Some(Invocation { program, args: all, env, dir })
     }
+}
+
+/// The file name of a libretro core.
+fn core_file(name: &str) -> String {
+    let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    format!("{name}_libretro.{ext}")
+}
+
+/// Where RetroArch looks for its cores.
+fn core_dirs(e: &Emulator) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = e.data().map(|d| d.join("cores")).into_iter().collect();
+    if cfg!(target_os = "linux") && matches!(e.target, Target::Program(_)) {
+        dirs.extend(["/usr/lib/libretro", "/usr/lib64/libretro", "/usr/lib/x86_64-linux-gnu/libretro"].map(PathBuf::from));
+    }
+    dirs
 }
 
 /// A command ready to run.
