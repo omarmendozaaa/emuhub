@@ -1,7 +1,7 @@
 //! The application: what is open, what is running and what happens in the
 //! background.
 
-use crate::{game::Running, glyphs::Glyphs, images::Images, input::Input, room::Room, single::Instance, sound::{Player, Sound}, theme, ui::{self, Page, browse::{Browse, Want}}, updates::Updates};
+use crate::{game::Running, glyphs::Glyphs, images::Images, input::Input, room::Room, seats::Seats, single::Instance, sound::{Player, Sound}, theme, ui::{self, Page, browse::{Browse, Want}}, updates::Updates};
 use eframe::egui::{self, Context, RawInput, ViewportCommand};
 use emuhub_core::{Game, Settings, Store, covers::Fetcher, detect::System, links, requirements, scan, store::Theme};
 use std::{fmt::Display, path::PathBuf, sync::{Arc, mpsc}, thread, time::{Duration, Instant}};
@@ -57,8 +57,8 @@ pub struct App {
     pub changes: u64,
     /// Where the player is while a game runs.
     pub busy: ui::list::List,
-    /// The player asked once to close a room with guests in it.
-    pub closing: bool,
+    /// Who plays and who watches.
+    pub seats: Seats,
     pub toasts: Vec<Toast>,
     pub running: Option<Running>,
     /// A game is about to start.
@@ -95,7 +95,7 @@ impl App {
             turned: Instant::now(),
             changes: 0,
             busy: Default::default(),
-            closing: false,
+            seats: Seats::default(),
             fullscreen: store.settings().fullscreen,
             fitted: false,
             updates: Updates::default(),
@@ -196,8 +196,10 @@ impl App {
         if self.dark.replace(dark) != Some(dark) {
             theme::apply(&self.ctx, dark);
         }
-        if std::mem::replace(&mut self.fullscreen, s.fullscreen) != s.fullscreen {
-            self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(s.fullscreen));
+        // The guests of a room see EmuHub, and not the desktop.
+        let full = s.fullscreen || self.room.hosting();
+        if std::mem::replace(&mut self.fullscreen, full) != full {
+            self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(full));
         }
     }
 
@@ -340,10 +342,11 @@ impl App {
     }
 
     /// Gets out of a game's way. Wayland gives no way back from minimized,
-    /// so there the game's window just goes on top.
+    /// so there the game's window just goes on top. With a room open it stays
+    /// behind, for the guests not to see the desktop.
     pub fn hide_window(&self) {
         let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-        if self.store.settings().minimize_on_launch && !wayland {
+        if self.store.settings().minimize_on_launch && !wayland && !self.room.hosting() {
             self.ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
     }
@@ -369,13 +372,14 @@ impl App {
 
     /// Whether the keyboard writes instead of moving around.
     fn writing(&self) -> bool {
-        self.running.is_none() && !self.launching && !self.room.open() && self.pages.last().is_some_and(|p| p.writing())
+        self.running.is_none() && !self.launching && !matches!(self.room, Room::Guest(_)) && self.pages.last().is_some_and(|p| p.writing())
     }
 }
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
-        self.input.collect(raw, self.writing());
+        let writing = self.writing();
+        self.input.collect(raw, writing, &mut self.seats);
         self.glyphs = self.input.glyphs(self.store.settings().buttons);
     }
 
@@ -388,7 +392,7 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
         self.images.update();
         self.toasts.retain(|t| t.from.elapsed() < t.life());
-        if self.ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+        if self.ctx.input(|i| i.key_pressed(egui::Key::F11)) && !self.room.hosting() {
             self.change_settings(|s| s.fullscreen = !s.fullscreen);
         }
         if !self.fitted && let Some(screen) = self.ctx.input(|i| i.viewport().monitor_size) {

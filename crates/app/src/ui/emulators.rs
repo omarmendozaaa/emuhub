@@ -1,7 +1,7 @@
 //! The user's emulators: adding one and how each is set up.
 
 use super::{*, browse::{Browse, Want}, list::Tone, settings::bios_row, write::Write};
-use emuhub_core::{Emulator, Target, catalog::{self, CUSTOM}, command, consoles::CONSOLES, launch, paths};
+use emuhub_core::{Emulator, Target, catalog::{self, CUSTOM, Seats}, command, consoles::CONSOLES, launch, paths};
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 fn env_text(env: &BTreeMap<String, String>) -> String {
@@ -215,8 +215,13 @@ fn main_rows(app: &App, e: &Emulator, needs: &[Need]) -> Vec<Row<Key>> {
     if let Some(on) = e.fullscreen() {
         rows.push(Row::new(Key::Fullscreen, "Pantalla completa").switch(on).note("Los juegos se abren sin la ventana del emulador."));
     }
-    if let Some(s) = e.profile().and_then(|p| p.setup.as_ref()) {
-        rows.push(Row::new(Key::Setup, "Dejar que EmuHub lo prepare").switch(e.setup).note(format!("{} El resto de su configuración no se toca.", s.summary)));
+    let profile = e.profile();
+    let does: Vec<&str> = [
+        profile.and_then(|p| p.setup.as_ref()).map(|s| s.summary.as_str()),
+        profile.is_some_and(|p| matches!(p.seats, Some(Seats::Ini(_)))).then_some("Cuando repartes los sitios, da a cada jugador su mando durante esa partida."),
+    ].into_iter().flatten().collect();
+    if !does.is_empty() {
+        rows.push(Row::new(Key::Setup, "Dejar que EmuHub lo prepare").switch(e.setup).note(format!("{} El resto de su configuración no se toca.", does.join(" "))));
     }
     rows.push(Row::new(Key::Run, "Abrir solo el emulador").note("Para cambiar sus gráficos, sus mandos y lo demás en su propia ventana."));
     rows.push(Row::new(Key::Part(Part::Advanced), "Avanzado").note("Nombre, argumentos, variables y carpetas."));

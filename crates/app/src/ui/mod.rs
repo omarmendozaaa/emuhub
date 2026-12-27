@@ -12,6 +12,7 @@ pub mod human;
 pub mod list;
 pub mod rooms;
 pub mod search;
+pub mod seats;
 pub mod settings;
 mod strip;
 pub mod write;
@@ -51,8 +52,6 @@ pub fn show(app: &mut App, root: &mut Ui) {
         home::launching(app, ui);
     } else if app.running.is_some() || matches!(app.room, Room::Guest(_)) {
         rooms::busy(app, ui);
-    } else if matches!(app.room, Room::Host(_)) {
-        rooms::host(app, ui);
     } else if let Some(mut page) = app.pages.pop() {
         // Out of the pile while it is on screen, so that it can change it.
         let depth = app.pages.len();
@@ -60,7 +59,7 @@ pub fn show(app: &mut App, root: &mut Ui) {
             if app.pages.len() >= depth {
                 app.pages.insert(depth, page);
             }
-        } else if app.pages.len() == depth {
+        } else if app.pages.len() == depth && !app.launching {
             app.turn(Sound::Back);
         }
     } else {
@@ -103,18 +102,37 @@ fn spots(ui: &Ui) -> Spots {
     }
 }
 
-/// The gamepads there are, and the time: a game hides the desktop's.
-fn top_bar(app: &App, ui: &mut Ui) {
+/// The gamepads there are, whether friends see this, and the time: a game
+/// hides the desktop's.
+fn top_bar(app: &mut App, ui: &mut Ui) {
     let p = pal(ui.ctx());
     let r = spots(ui).top;
     let y = r.center().y + if r.height() > 60.0 { 4.0 } else { 0.0 };
     let mut x = r.left();
-    for n in 1..=app.input.pads().min(4) {
+    for place in app.seats.own_places().into_iter().take(4) {
         icon(ui.painter(), pos2(x + 13.0, y), 26.0, Icon::Pad, p.muted, 1.6);
-        let g = lines(ui.painter(), &format!("J{n}"), theme::medium(15.0), p.muted, 60.0, 1);
         x += 34.0;
-        ui.painter().galley(pos2(x, y - g.size().y / 2.0), g.clone(), p.muted);
-        x += g.size().x + 20.0;
+        if let Some(n) = place {
+            let g = lines(ui.painter(), &format!("J{}", n + 1), theme::medium(15.0), p.muted, 60.0, 1);
+            ui.painter().galley(pos2(x, y - g.size().y / 2.0), g.clone(), p.muted);
+            x += g.size().x + 8.0;
+        }
+        x += 6.0;
+    }
+    if app.room.hosting() {
+        let text = match app.seats.guests() {
+            0 => "Sala abierta".into(),
+            n => format!("Sala abierta · {}", human::count(n, "invitado", "invitados")),
+        };
+        let g = lines(ui.painter(), &text, theme::medium(15.0), p.text, 300.0, 1);
+        let q = Rect::from_min_size(pos2(x, y - 18.0), vec2(g.size().x + 56.0, 36.0));
+        ui.painter().rect_filled(q, 18.0, p.panel);
+        icon(ui.painter(), pos2(q.left() + 24.0, y), 20.0, Icon::Friends, p.accent, 1.8);
+        ui.painter().galley(pos2(q.left() + 40.0, y - g.size().y / 2.0), g, p.text);
+        // From the first screen, which has nothing over it.
+        if app.pages.is_empty() && app.running.is_none() && press(ui, q, "room", &text).clicked() {
+            app.invite(None);
+        }
     }
     let (h, m) = local_time();
     ui.painter().text(pos2(r.right(), y), Align2::RIGHT_CENTER, format!("{h}:{m:02}"), theme::strong(20.0), p.text);

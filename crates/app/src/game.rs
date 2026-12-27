@@ -1,7 +1,7 @@
 //! Starting a game and waiting for it to end.
 
-use crate::{app::App, room::{self, Room}, sound::Sound, ui::{self, human}};
-use emuhub_core::{Emulator, emulator::Invocation, launch::{self, Refusal}, prepare, store};
+use crate::{app::App, room::Room, sound::Sound, ui::{self, human}};
+use emuhub_core::{Emulator, Game, emulator::Invocation, launch::{self, Refusal}, players::players, prepare, store};
 use std::{io::Read, process::{Child, Stdio}, thread, time::{Duration, Instant}};
 
 /// The game being played.
@@ -12,6 +12,8 @@ pub struct Running {
     pid: u32,
     /// The user already asked it to close once.
     pub asked: bool,
+    /// How many places play, if they were handed out.
+    pub seats: usize,
 }
 
 /// An emulator that fails this soon was not configured right.
@@ -31,14 +33,31 @@ impl App {
         }
     }
 
+    /// Plays a game, once everybody has a place if more than one may want to.
     pub fn play(&mut self, id: &str) {
         if self.running.is_some() || self.launching || matches!(self.room, Room::Guest(_)) {
             return;
         }
         let Some(game) = self.store.game(id).cloned() else { return };
-        if let Err(e) = self.room_ready(id) {
-            return self.fail(e);
+        let e = self.store.emulator_for(&game);
+        let limits = players(&game, e);
+        let max = game.players.map_or(limits.usual, |n| (n as usize).clamp(1, limits.top));
+        if !self.room.hosting() && (self.seats.own_pads() < 2 || max < 2) {
+            return self.launch(game, None);
         }
+        // Now, and not when everybody is waiting.
+        match launch::can_play(&game, e) {
+            Err(r) => self.refused(r),
+            Ok(e) => {
+                let decides = prepare::seats_players(e);
+                self.open(ui::seats::SeatsPage::new(game, limits, max, (!decides).then(|| e.name.clone())));
+            }
+        }
+    }
+
+    /// Opens a game. `seats` is how many of the places play, if they were
+    /// handed out.
+    pub fn launch(&mut self, game: Game, seats: Option<usize>) {
         self.turn(Sound::Ok);
         self.launching = true;
         self.opening = Some(game.id.clone());
@@ -54,7 +73,7 @@ impl App {
                 match (ready, emulator) {
                     (Err(r), _) => app.refused(r),
                     (Ok(run), Some(e)) => {
-                        if let Err(err) = app.start(&game.id, run, e) {
+                        if let Err(err) = app.start(&game, run, e, seats) {
                             app.fail(format!("{err:#}"));
                         }
                     }
@@ -64,18 +83,15 @@ impl App {
         });
     }
 
-    fn start(&mut self, id: &str, run: Invocation, e: Emulator) -> anyhow::Result<()> {
-        // The room may have changed while the emulator was being prepared.
-        self.room_ready(id).map_err(anyhow::Error::msg)?;
-        // In a room, each seat's gamepad is written into the emulator's
-        // settings for this game only.
-        let seats = self.room_seats(id);
-        if let Some(pads) = &seats {
-            prepare::apply_seats(&e, pads).map_err(|e| e.context("no se pudieron asignar los mandos de la sala"))?;
+    fn start(&mut self, game: &Game, mut run: Invocation, e: Emulator, seats: Option<usize>) -> anyhow::Result<()> {
+        // Whose each gamepad is only holds for this game.
+        let seated = seats.is_some() && prepare::seats_players(&e);
+        if let Some(max) = seats.filter(|_| seated) {
+            prepare::apply_seats(&e, &game.console, &self.seats.players(max), &mut run).map_err(|e| e.context("no se pudo dar a cada jugador su mando"))?;
         }
         let emulator = e.clone();
         let restore = move || {
-            if seats.is_some() && let Err(err) = prepare::restore_seats(&emulator) {
+            if seated && let Err(err) = prepare::restore_seats(&emulator) {
                 log::warn!("no se pudo restaurar la configuración de {}: {err:#}", emulator.name);
             }
         };
@@ -97,23 +113,17 @@ impl App {
         if let Some(h) = &room && let Some(h) = &*h.lock().unwrap() {
             h.game_started(pid);
         }
-        self.running = Some(Running { id: id.to_string(), emulator: e.name, since: Instant::now(), pid, asked: false });
+        self.running = Some(Running { id: game.id.clone(), emulator: e.name, since: Instant::now(), pid, asked: false, seats: seats.unwrap_or_default() });
         self.input.mute(true);
-        let r = self.store.update_game(id, |g| g.last_played = store::now());
+        let r = self.store.update_game(&game.id, |g| g.last_played = store::now());
         self.check(r);
         self.hide_window();
 
-        let (id, tasks) = (id.to_string(), self.tasks.clone());
+        let (id, tasks) = (game.id.clone(), self.tasks.clone());
         thread::spawn(move || {
             let start = Instant::now();
             let problem = wait(&mut child, start);
             restore();
-            // A room lasts for one game: guests must not stay on the host's
-            // desktop. This does not wait for the interface, which may be
-            // asleep with its window hidden.
-            if let Some(h) = room.as_ref().and_then(room::take) {
-                h.close();
-            }
             let played = start.elapsed().as_secs() as i64;
             tasks.send(move |app| app.finished(&id, played, problem));
         });
@@ -125,9 +135,6 @@ impl App {
         let asked = self.running.take().is_some_and(|r| r.asked);
         let problem = problem.filter(|_| !asked);
         self.input.mute(false);
-        if matches!(self.room, Room::Host(_)) {
-            self.close_room();
-        }
         let r = self.store.update_game(id, |g| g.play_seconds += played);
         self.check(r);
         self.library_changed();

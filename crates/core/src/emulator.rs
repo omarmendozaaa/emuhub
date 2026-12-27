@@ -285,6 +285,16 @@ pub struct Invocation {
 }
 
 impl Invocation {
+    /// Puts an argument before the emulator's others.
+    pub(crate) fn add_first(&mut self, target: &Target, arg: String) {
+        let at = match target {
+            Target::Program(_) => 0,
+            // What comes before is Flatpak's.
+            Target::Flatpak(id) => self.args.iter().position(|a| a == id).map_or(0, |i| i + 1),
+        };
+        self.args.insert(at, arg);
+    }
+
     /// The process to start.
     pub fn to_command(&self) -> Command {
         let mut c = Command::new(&self.program);

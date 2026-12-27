@@ -14,7 +14,7 @@ dejando el vídeo a Sunshine y enviando los mandos por un canal propio.
 | Juegos que no son de Steam | sin soporte oficial | sí | sí |
 | Abrir la sala desde EmuHub | no hay API para programas ajenos a Steam | sí | sí |
 | Qué necesita el invitado | Steam (y cuenta, salvo con enlace) | EmuHub y Moonlight | EmuHub y Moonlight |
-| Elegir el asiento de cada uno | desde la interfaz de Steam | solo en algunos emuladores | en todos los que lean mandos |
+| Elegir el sitio de cada uno | desde la interfaz de Steam | en DuckStation, PCSX2 y RetroArch | en todos los que lean mandos |
 | Atravesar routers | servidores de Valve | túnel propio y servidor de salas | igual |
 | Linux con Wayland | irregular | sí | sí |
 
@@ -39,25 +39,26 @@ dicen que admite Remote Play, sin garantizar cómo de bien va. Queda fuera de Em
 
 ## Dónde falla lo que hay
 
-Sunshine crea el mando del invitado cuando Moonlight se lo anuncia. Por eso hoy:
+Sunshine crea el mando del invitado cuando Moonlight se lo anuncia, y los emuladores numeran los mandos según
+aparecen. Desde la 0.3, la sala se abre antes que el juego y cada uno elige su sitio con L + R, así que los mandos
+ya están cuando el emulador arranca. Queda esto:
 
-1. El invitado tiene que pulsar un botón antes de empezar, porque hay emuladores que solo miran los mandos
-   al arrancar.
-2. El número de jugador depende del orden en que aparecen los mandos. EmuHub solo puede fijarlo en los
-   emuladores cuya configuración sabe escribir.
+1. EmuHub solo puede fijar quién es cada jugador en los emuladores cuya configuración sabe escribir (DuckStation,
+   PCSX2 y RetroArch). En los demás decide el orden, y el mando de quien solo mira también cuenta.
+2. Nadie puede sentarse ni levantarse con el juego en marcha: el emulador ya ha repartido los mandos.
 
 ## La propuesta: vídeo de Sunshine, mandos de EmuHub
 
-1. Al abrir la sala, el anfitrión crea **un mando virtual por asiento**, en orden y con nombre fijo
+1. Al abrir la sala, el anfitrión crea **un mando virtual por sitio**, en orden y con nombre fijo
    («EmuHub J2», «EmuHub J3»…), antes de que entre nadie.
 2. El EmuHub del invitado lee su mando y envía el estado completo por el túnel que ya existe, en un canal
    propio: un paquete pequeño cada vez que cambia algo y otro cada pocos milisegundos, con número de orden.
    Si se pierde uno, el siguiente lo corrige; si dejan de llegar, el mando se suelta.
-3. El anfitrión lo escribe en el mando de ese asiento. Cambiar a alguien de sitio es cambiar a qué mando
+3. El anfitrión lo escribe en el mando de ese sitio. Cambiar a alguien de sitio es cambiar a qué mando
    escribe: no toca el emulador y vale en mitad de la partida.
 4. Sunshine se abre con `controller = disabled`, para que no haya mandos repetidos.
 
-Eso quita la espera del botón y da asientos en **todos** los emuladores, con el mismo código para todos.
+Eso da sitios en **todos** los emuladores, también en mitad de la partida, con el mismo código para todos.
 
 **Lo que cuesta:**
 

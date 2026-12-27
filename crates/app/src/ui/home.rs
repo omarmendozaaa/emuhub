@@ -36,6 +36,11 @@ impl Home {
         }
     }
 
+    /// Puts the player on the games.
+    pub fn undock(&mut self) {
+        self.docked = false;
+    }
+
     pub fn current(&self) -> Option<&Game> {
         self.games.get(self.strip.at)
     }
@@ -106,7 +111,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 
     let below = Rect::from_min_max(pos2(m.left(), y + side), m.max);
-    let items: Vec<Item> = DOCK.iter().map(|(i, n)| Item { apart: *i == Icon::Power, ..Item::icon(*i, n) }).collect();
+    let name = |i: Icon, n: &'static str| if i == Icon::Friends && app.room.hosting() { "Tu sala" } else { n };
+    let items: Vec<Item> = DOCK.iter().map(|(i, n)| Item { apart: *i == Icon::Power, ..Item::icon(*i, name(*i, n)) }).collect();
     let center = pos2(m.center().x, below.top() + (below.height() * 0.46).clamp(54.0, (below.height() - 38.0).max(54.0)));
     if let Some(i) = bar(ui, center, &items, app.home.docked.then_some(app.home.dock)) {
         (app.home.docked, app.home.dock) = (true, i);
@@ -148,9 +154,10 @@ fn act(app: &mut App) {
             Act::Ok if h.docked => match DOCK[h.dock].0 {
                 Icon::Grid => app.open(collection::Collection),
                 Icon::Search => app.open(search::Search::default()),
+                Icon::Friends if app.room.hosting() => app.invite(None),
                 Icon::Friends => app.open(rooms::Friends::default()),
                 Icon::Settings => app.open_settings(settings::Section::Emulators),
-                _ => app.open(game::Ask::new("¿Salir de EmuHub?", "", "Salir", |app| app.ctx.send_viewport_cmd(egui::ViewportCommand::Close))),
+                _ => app.open(game::Ask::new("¿Salir de EmuHub?", rooms::cut(app), "Salir", |app| app.ctx.send_viewport_cmd(egui::ViewportCommand::Close))),
             },
             Act::Menu => app.open_settings(settings::Section::Emulators),
             Act::View | Act::Search => app.open(search::Search::default()),

@@ -1,13 +1,15 @@
 //! Changes to an emulator's own configuration before a game: skipping its
-//! setup wizard, giving it gamepad bindings and, in a room, choosing which
-//! gamepad plays as which player. See [`crate::catalog::Setup`].
+//! setup wizard, giving it gamepad bindings and choosing which gamepad plays
+//! as which player. See [`crate::catalog::Setup`] and
+//! [`crate::catalog::Seats`].
 
-use crate::{catalog::{Seats, Setup, seed}, emulator::Emulator, ini, paths};
+use crate::{catalog::{IniSeats, RetroArchSeats, Seats, Setup, seed}, emulator::{Emulator, Invocation}, ini, paths};
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
-/// Marks the copy of the config kept while a room has its own gamepad
-/// assignment in place.
+/// Marks the copy of the config kept while a game has its own seats in
+/// place. The name is the one of the first version, for whoever updates with
+/// one pending.
 const BACKUP: &str = ".antes-de-sala";
 
 fn setup(e: &Emulator) -> Option<(&'static Setup, PathBuf)> {
@@ -67,71 +69,146 @@ fn screensaver_service() -> Option<bool> {
         .map(|o| o.status.success())
 }
 
-fn seats(e: &Emulator) -> Option<(&'static Setup, &'static Seats, PathBuf)> {
-    let (s, path) = setup(e)?;
-    s.controls.as_ref()?;
-    Some((s, s.seats.as_ref()?, path))
+/// What someone plays with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plays {
+    /// Nobody sits there.
+    Nobody,
+    Keyboard,
+    /// The gamepad with this number, counting from 0 as emulators do.
+    Pad(usize),
 }
 
-/// How many players a room can arrange in this emulator, or 0 if EmuHub
-/// cannot assign its gamepads.
-pub fn max_seats(e: &Emulator) -> usize {
-    seats(e).map_or(0, |(_, s, _)| s.sections.len().max(s.multitap.as_ref().map_or(0, |m| m.sections.len())))
-}
-
-/// The player count above which the emulator's multitap is used, or 0 when
-/// it never is.
-pub fn multitap_over(e: &Emulator) -> usize {
-    match seats(e) {
-        Some((_, s, _)) if s.multitap.as_ref().is_some_and(|m| m.sections.len() > s.sections.len()) => s.sections.len(),
-        _ => 0,
+/// The emulator's INI file and how players are written there, when EmuHub
+/// may touch it.
+fn ini_seats(e: &Emulator) -> Option<(&'static IniSeats, PathBuf)> {
+    match e.profile()?.seats.as_ref()? {
+        // One that the emulator did not write lacks everything else.
+        Seats::Ini(s) if e.setup => Some((s, PathBuf::from(e.expand(&s.config)))).filter(|(_, p)| p.is_file()),
+        _ => None,
     }
 }
 
-/// Rewrites the gamepad assignment for a room: `pads[i]` is the gamepad of
-/// player i+1 as the emulator numbers them, or `None` for a player without
-/// one. The previous config is kept aside until [`restore_seats`].
-pub fn apply_seats(e: &Emulator, pads: &[Option<usize>]) -> Result<()> {
-    if pads.is_empty() || pads.len() > max_seats(e) {
-        bail!("{} no admite una sala de {} jugadores", e.name, pads.len());
+fn retroarch_seats(e: &Emulator) -> Option<&'static RetroArchSeats> {
+    match e.profile()?.seats.as_ref()? {
+        // The user's own would take the place of EmuHub's.
+        Seats::RetroArch(s) if !e.args.contains("--appendconfig") => Some(s),
+        _ => None,
     }
-    let (setup, seats, path) = seats(e).context("sin mandos que asignar")?;
-    restore_seats(e)?;
-    let current = std::fs::read_to_string(&path)?;
+}
+
+/// Whether EmuHub decides who each player is. Otherwise the emulator numbers
+/// the gamepads as they come.
+pub fn seats_players(e: &Emulator) -> bool {
+    ini_seats(e).is_some() || retroarch_seats(e).is_some()
+}
+
+/// Whether more than two can play with it on a console made for two.
+pub fn multitap(e: &Emulator, console: &str) -> bool {
+    ini_seats(e).is_some() || core_multitap(e, console).is_some()
+}
+
+/// The arguments the core of a console needs for more than two players, if it
+/// takes them.
+fn core_multitap(e: &Emulator, console: &str) -> Option<&'static Vec<String>> {
+    let core = e.cores.get(console)?.file_stem()?.to_str()?;
+    retroarch_seats(e)?.multitap.get(core.trim_end_matches("_libretro"))
+}
+
+/// Gives each player their gamepad for one game: `players[i]` is what player
+/// i+1 plays with. An INI file is kept aside until [`restore_seats`].
+pub fn apply_seats(e: &Emulator, console: &str, players: &[Plays], run: &mut Invocation) -> Result<()> {
+    let last = players.iter().rposition(|p| *p != Plays::Nobody).context("nadie va a jugar")?;
+    let players = &players[..=last];
+    if let Some((s, path)) = ini_seats(e) {
+        restore_seats(e)?;
+        let current = std::fs::read_to_string(&path)?;
+        std::fs::write(backup(&path), &current)?;
+        std::fs::write(&path, in_ini(s, &current, players)?)?;
+    } else if retroarch_seats(e).is_some() {
+        let config = paths::data_dir().join("sitios-retroarch.cfg");
+        std::fs::create_dir_all(paths::data_dir())?;
+        std::fs::write(&config, for_retroarch(players))?;
+        if players.len() > 2 {
+            core_multitap(e, console).into_iter().flatten().for_each(|a| run.add_first(&e.target, a.clone()));
+        }
+        run.add_first(&e.target, format!("--appendconfig={}", config.display()));
+    }
+    Ok(())
+}
+
+fn in_ini(s: &IniSeats, ini: &str, players: &[Plays]) -> Result<String> {
+    if players.len() > s.multitap.sections.len() {
+        bail!("no caben {} jugadores", players.len());
+    }
+    let many = players.len() > s.sections.len();
+    let m = &s.multitap;
+    let mut new = ini::set(ini, &m.section, &m.key, if many { &m.on } else { &m.off });
+    let used = if many { &m.sections } else { &s.sections };
     // The first section of the seed has the bindings of gamepad 0.
-    let controls = ini::sections(seed(setup.controls.as_deref().unwrap_or_default()));
-    let template: Vec<&str> = controls[0].1.iter().filter(|l| l.contains("SDL-0/")).copied().collect();
+    let pad: Vec<&str> = ini::sections(seed(&s.controls))[0].1.iter().filter(|l| l.contains("SDL-0/")).copied().collect();
+    // The keyboard goes with whoever plays with it.
+    let first = format!("[{}]", s.sections[0]);
+    let keyboard: Vec<String> = ini::sections(ini)
+        .into_iter()
+        .filter(|(h, _)| *h == first)
+        .flat_map(|(_, l)| l)
+        .filter(|l| l.contains(ini::KEYBOARD))
+        .map(String::from)
+        .collect();
+    let moved = players.iter().position(|p| *p == Plays::Keyboard).filter(|i| *i > 0);
 
-    let mut new = current.clone();
-    let mut sections = &seats.sections;
-    let mut managed: Vec<&String> = seats.sections.iter().collect();
-    if let Some(m) = &seats.multitap {
-        let on = pads.len() > seats.sections.len();
-        if on {
-            sections = &m.sections;
+    let all: Vec<&String> = s.sections.iter().chain(&m.sections).collect();
+    for section in all {
+        new = ini::drop_bindings(&new, section, ini::SDL);
+        if moved.is_some() {
+            new = ini::drop_bindings(&new, section, ini::KEYBOARD);
         }
-        new = ini::set(&new, &m.section, &m.key, if on { &m.on } else { &m.off });
-        managed.extend(m.sections.iter().filter(|s| !seats.sections.contains(s)));
+        new = ini::set(&new, section, "Type", "None");
     }
-    for s in managed {
-        new = ini::set(&ini::drop_bindings(&new, s), s, "Type", "None");
+    for (section, plays) in used.iter().zip(players) {
+        let bindings = match plays {
+            Plays::Nobody => continue,
+            Plays::Keyboard if moved.is_some() => keyboard.clone(),
+            Plays::Keyboard => vec![],
+            Plays::Pad(n) => pad.iter().map(|l| l.replace("SDL-0/", &format!("SDL-{n}/"))).collect(),
+        };
+        new = ini::insert(&ini::set(&new, section, "Type", &s.kind), section, &bindings);
     }
-    for (section, pad) in sections.iter().zip(pads) {
-        new = ini::set(&new, section, "Type", "AnalogController");
-        if let Some(n) = pad {
-            let lines: Vec<String> = template.iter().map(|l| l.replace("SDL-0/", &format!("SDL-{n}/"))).collect();
-            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-            new = ini::add_section_bindings(&new, &format!("[{section}]"), &lines);
+    Ok(new)
+}
+
+/// RetroArch's own keys for player 1, the only one that has them.
+const KEYS: [(&str, &str); 12] = [
+    ("b", "z"), ("y", "a"), ("select", "rshift"), ("start", "enter"), ("up", "up"), ("down", "down"),
+    ("left", "left"), ("right", "right"), ("a", "x"), ("x", "s"), ("l", "q"), ("r", "w"),
+];
+
+fn for_retroarch(players: &[Plays]) -> String {
+    let mut out = String::new();
+    let mut set = |k: &str, v: &str| out.push_str(&format!("{k} = \"{v}\"\n"));
+    // None of this is for RetroArch to keep.
+    set("config_save_on_exit", "false");
+    // Whoever only watches is left out.
+    set("input_max_users", &players.len().to_string());
+    for (n, plays) in (1..).zip(players) {
+        // No gamepad has the last number.
+        let pad = if let Plays::Pad(i) = plays { *i } else { 15 };
+        set(&format!("input_player{n}_joypad_index"), &pad.to_string());
+    }
+    if let Some(n) = players.iter().position(|p| *p == Plays::Keyboard).filter(|i| *i > 0) {
+        for (button, key) in KEYS {
+            set(&format!("input_player1_{button}"), "nul");
+            set(&format!("input_player{}_{button}", n + 1), key);
         }
     }
-    std::fs::write(backup(&path), current)?;
-    Ok(std::fs::write(&path, new)?)
+    out
 }
 
 /// Puts back the config that [`apply_seats`] set aside, if any. Safe to call
-/// at any time, including after a crash left a room's assignment in place.
+/// at any time, including after a crash left a game's seats in place.
 pub fn restore_seats(e: &Emulator) -> Result<()> {
-    if let Some((_, _, path)) = seats(e) {
+    if let Some((_, path)) = ini_seats(e) {
         let b = backup(&path);
         if b.exists() {
             std::fs::rename(b, path).with_context(|| format!("no se pudo restaurar la configuración de {}", e.name))?;
@@ -142,7 +219,7 @@ pub fn restore_seats(e: &Emulator) -> Result<()> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::*;
+    use super::{Plays::*, *};
     use crate::{Target, catalog};
 
     fn emulator(profile: &str) -> (tempfile::TempDir, Emulator, PathBuf) {
@@ -182,7 +259,10 @@ mod tests {
         let (_d, mut e, path) = emulator("duckstation");
         e.setup = false;
         prepare(&e).unwrap();
-        assert!(!path.exists() && max_seats(&e) == 0);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        assert!(!seats_players(&e) && !multitap(&e, "ps1"));
     }
 
     #[test]
@@ -198,33 +278,73 @@ mod tests {
         assert!(other.contains(&"PluggedIn = True") && other.contains(&"DeviceType = 2"));
         assert!(section(&cfg, "Rosalie's Mupen GUI").contains(&"PauseEmulationOnFocusLoss = False"));
         assert!(cfg.starts_with("[Core]\nVersion = 1.01\n"));
-        assert_eq!(max_seats(&e), 0);
+        assert!(!seats_players(&e));
     }
 
     #[test]
-    fn seats_for_a_room() {
+    fn seats_in_an_ini() {
         let (_d, e, path) = emulator("duckstation");
         prepare(&e).unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
-        assert_eq!((max_seats(&e), multitap_over(&e)), (4, 2));
+        assert!(seats_players(&e) && multitap(&e, "ps1"));
+        let mut run = e.open().unwrap();
+        let mut apply = |players: &[Plays]| {
+            apply_seats(&e, "ps1", players, &mut run)?;
+            anyhow::Ok(std::fs::read_to_string(&path).unwrap())
+        };
+        let keys = section(&before, "Pad1").iter().filter(|l| l.contains("Keyboard/")).count();
+        assert!(keys > 10);
 
         // Two players, swapped; the second one on the keyboard.
-        apply_seats(&e, &[Some(1), None]).unwrap();
-        let cfg = std::fs::read_to_string(&path).unwrap();
+        let cfg = apply(&[Pad(1), Keyboard, Nobody, Nobody]).unwrap();
         assert!(section(&cfg, "Pad1").contains(&"Cross = SDL-1/A"));
+        assert!(!section(&cfg, "Pad1").iter().any(|l| l.contains("Keyboard/")));
         assert!(!section(&cfg, "Pad2").iter().any(|l| l.contains("SDL-")));
+        assert_eq!(section(&cfg, "Pad2").iter().filter(|l| l.contains("Keyboard/")).count(), keys);
         assert!(section(&cfg, "Pad2").contains(&"Type = AnalogController"));
         assert!(section(&cfg, "ControllerPorts").contains(&"MultitapMode = Disabled"));
 
-        // Applying again starts from the user's config, not from the room's.
-        apply_seats(&e, &[Some(0), Some(1), Some(2)]).unwrap();
-        let cfg = std::fs::read_to_string(&path).unwrap();
+        // Applying again starts from the user's config, not from the last
+        // game's. A seat may stay empty between two others.
+        let cfg = apply(&[Pad(0), Nobody, Pad(2)]).unwrap();
         assert!(section(&cfg, "ControllerPorts").contains(&"MultitapMode = Port1Only"));
+        assert!(section(&cfg, "Pad3").contains(&"Type = None") && section(&cfg, "Pad2").contains(&"Type = None"));
         assert!(section(&cfg, "Pad4").contains(&"Cross = SDL-2/A"));
-        assert!(section(&cfg, "Pad2").contains(&"Type = None"));
+        assert_eq!(section(&cfg, "Pad1").iter().filter(|l| l.contains("Keyboard/")).count(), keys);
+        assert!(apply(&[Nobody; 4]).is_err() && apply(&[Keyboard; 5]).is_err());
         restore_seats(&e).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         restore_seats(&e).unwrap();
-        assert!(apply_seats(&e, &[None; 5]).is_err());
+    }
+
+    #[test]
+    fn seats_in_pcsx2() {
+        let d = tempfile::tempdir().unwrap();
+        let mut e = Emulator::from_profile(catalog::profile("pcsx2").unwrap(), Target::Program("sh".into()));
+        e.data_dir = Some(d.path().into());
+        // PCSX2 has to write its config first.
+        assert!(!seats_players(&e));
+        let path = d.path().join("inis/PCSX2.ini");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "[UI]\nSettingsVersion = 1\n[Pad]\nMultitapPort1 = false\n[Pad1]\nType = DualShock2\nCross = Keyboard/K\n").unwrap();
+        apply_seats(&e, "ps2", &[Pad(0), Pad(1), Pad(3)], &mut e.open().unwrap()).unwrap();
+        let cfg = std::fs::read_to_string(&path).unwrap();
+        assert!(section(&cfg, "Pad").contains(&"MultitapPort1 = true"));
+        assert!(section(&cfg, "Pad4").contains(&"Type = DualShock2") && section(&cfg, "Pad4").contains(&"Cross = SDL-3/A"));
+        assert!(section(&cfg, "Pad1").contains(&"Cross = Keyboard/K"));
+    }
+
+    #[test]
+    fn seats_in_retroarch() {
+        let mut e = Emulator::from_profile(catalog::profile("retroarch").unwrap(), Target::Program("sh".into()));
+        e.cores.insert("snes".into(), "/x/snes9x_libretro.so".into());
+        assert!(seats_players(&e) && multitap(&e, "snes") && !multitap(&e, "ps1"));
+        assert_eq!(core_multitap(&e, "snes").unwrap(), &["--device=2:257"]);
+        let two = for_retroarch(&[Pad(2), Keyboard]);
+        for l in ["input_max_users = \"2\"", "input_player1_joypad_index = \"2\"", "input_player2_joypad_index = \"15\"", "input_player1_a = \"nul\"", "input_player2_a = \"x\"", "config_save_on_exit = \"false\""] {
+            assert!(two.contains(l), "{l}\n{two}");
+        }
+        e.args.push_str(" --appendconfig=/mine.cfg");
+        assert!(!seats_players(&e));
     }
 }

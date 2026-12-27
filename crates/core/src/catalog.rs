@@ -81,16 +81,38 @@ pub struct Setup {
     /// `[section, key]` turned off when the desktop has no screensaver
     /// service; the emulator warns on every game otherwise.
     pub screensaver: Option<[String; 2]>,
-    /// How to choose which gamepad plays as which player.
-    pub seats: Option<Seats>,
 }
 
-/// How an emulator's config assigns gamepads to players.
+/// How to tell an emulator, for one game, which gamepad plays as which
+/// player.
 #[derive(Debug, Deserialize)]
-pub struct Seats {
+#[serde(rename_all = "lowercase")]
+pub enum Seats {
+    /// In its INI file, which is put back afterwards.
+    Ini(IniSeats),
+    /// In a second config that RetroArch reads after its own.
+    RetroArch(RetroArchSeats),
+}
+
+/// An INI file with a section of bindings for each gamepad.
+#[derive(Debug, Deserialize)]
+pub struct IniSeats {
+    pub config: String,
+    /// Seed whose first section has the bindings of gamepad 0.
+    pub controls: String,
+    /// What the emulator calls the controller of someone who plays.
+    #[serde(rename = "type")]
+    pub kind: String,
     /// The config sections of players 1 and 2.
     pub sections: Vec<String>,
-    pub multitap: Option<Multitap>,
+    pub multitap: Multitap,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RetroArchSeats {
+    /// The cores that take more than two players on consoles made for two,
+    /// with the arguments they need for it.
+    pub multitap: BTreeMap<String, Vec<String>>,
 }
 
 /// The setting that lets more than two players in, and the sections the
@@ -123,10 +145,7 @@ pub struct Profile {
     pub bios: BTreeMap<String, String>,
     pub firmware: Option<Firmware>,
     pub setup: Option<Setup>,
-    /// It only sees the gamepads connected when the game starts, so a room
-    /// waits for the guests' before launching.
-    #[serde(default)]
-    pub pads_at_start: bool,
+    pub seats: Option<Seats>,
     /// libretro cores per console, best first.
     #[serde(default)]
     pub cores: BTreeMap<String, Vec<String>>,
@@ -196,6 +215,11 @@ mod tests {
             }
             for s in p.setup.iter().flat_map(|s| [&s.template, &s.controls, &s.profiles]).flatten() {
                 assert!(!seed(s).is_empty());
+            }
+            match &p.seats {
+                Some(Seats::Ini(s)) => assert!(seed(&s.controls).contains("SDL-0/") && s.sections.len() == 2 && s.multitap.sections.len() == 4, "{}", p.id),
+                Some(Seats::RetroArch(s)) => assert!(s.multitap.keys().all(|c| p.cores.values().flatten().any(|x| x == c)), "{}", p.id),
+                None => {}
             }
         }
     }

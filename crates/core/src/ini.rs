@@ -62,7 +62,9 @@ pub fn add_missing_sections(ini: &str, seed: &str) -> String {
 }
 
 /// Text every SDL gamepad binding carries.
-const SDL: &str = "SDL-";
+pub const SDL: &str = "SDL-";
+/// Text every keyboard binding carries.
+pub const KEYBOARD: &str = "Keyboard/";
 
 /// Adds each section of gamepad bindings, unless that section already has
 /// one. Emulators read repeated keys as alternatives, so keyboard bindings
@@ -83,18 +85,27 @@ pub fn add_section_bindings(ini: &str, head: &str, entries: &[&str]) -> String {
     if lines[i + 1..].iter().take_while(|l| header(l).is_none()).any(|l| l.contains(SDL)) {
         return ini.to_string();
     }
-    let cr = if lines[i].ends_with('\r') { "\r" } else { "" };
+    let section = head.trim_matches(['[', ']']);
     let (bindings, settings): (Vec<&str>, Vec<&str>) = entries.iter().partition(|e| e.contains(SDL));
-    let mut out: Vec<String> = lines[..=i].iter().map(|s| s.to_string()).collect();
-    out.extend(bindings.iter().map(|b| format!("{b}{cr}")));
-    out.extend(lines[i + 1..].iter().map(|s| s.to_string()));
-    settings.iter().filter_map(|s| s.split_once('=')).fold(out.join("\n"), |acc, (k, v)| {
-        set(&acc, head.trim_matches(['[', ']']), k.trim(), v.trim())
-    })
+    let bindings: Vec<String> = bindings.into_iter().map(String::from).collect();
+    settings.iter().filter_map(|s| s.split_once('=')).fold(insert(ini, section, &bindings), |acc, (k, v)| set(&acc, section, k.trim(), v.trim()))
 }
 
-/// Removes a section's gamepad bindings.
-pub fn drop_bindings(ini: &str, section: &str) -> String {
+/// Inserts entries at the start of a section, creating it if needed.
+pub fn insert(ini: &str, section: &str, entries: &[String]) -> String {
+    let head = format!("[{section}]");
+    let mut lines: Vec<String> = ini.split('\n').map(String::from).collect();
+    let Some(i) = lines.iter().position(|l| header(l) == Some(&head)) else {
+        return append(ini, &format!("{head}\n{}", entries.join("\n")));
+    };
+    let cr = if lines[i].ends_with('\r') { "\r" } else { "" };
+    lines.splice(i + 1..i + 1, entries.iter().map(|e| format!("{e}{cr}")));
+    lines.join("\n")
+}
+
+/// Removes a section's bindings to a kind of device: [`SDL`] or
+/// [`KEYBOARD`].
+pub fn drop_bindings(ini: &str, section: &str, device: &str) -> String {
     let wanted = format!("[{section}]");
     let mut inside = false;
     ini.split('\n')
@@ -103,7 +114,7 @@ pub fn drop_bindings(ini: &str, section: &str) -> String {
                 inside = h == wanted;
                 return true;
             }
-            !(inside && l.contains(SDL))
+            !(inside && l.contains(device))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -130,7 +141,8 @@ mod tests {
         let out = add_bindings(ini, seed);
         assert_eq!(out, "[Pad1]\nUp = SDL-0/DPadUp\nType = Analog\nUp = Keyboard/Up\n[X]\na = 1\n\n[Pad2]\nUp = SDL-1/DPadUp\n");
         assert_eq!(add_bindings(&out, seed), out);
-        assert_eq!(drop_bindings(&out, "Pad1").matches("SDL-").count(), 1);
+        assert_eq!(drop_bindings(&out, "Pad1", SDL).matches("SDL-").count(), 1);
+        assert!(!drop_bindings(&out, "Pad1", KEYBOARD).contains("Keyboard"));
     }
 
     #[test]

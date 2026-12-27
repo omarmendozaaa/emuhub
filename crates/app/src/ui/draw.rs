@@ -192,6 +192,77 @@ pub fn icon(p: &Painter, c: Pos2, size: f32, i: Icon, color: Color32, width: f32
     }
 }
 
+/// Goes softly through all the points and back to the first.
+fn smooth(points: &[Pos2]) -> Vec<Pos2> {
+    const STEPS: usize = 8;
+    let n = points.len();
+    let at = |i: usize| points[i % n].to_vec2();
+    let mut out = Vec::with_capacity(n * STEPS);
+    for i in 0..n {
+        let (a, b, c, d) = (at(i + n - 1), at(i), at(i + 1), at(i + 2));
+        for s in 0..STEPS {
+            // A Catmull-Rom curve.
+            let t = s as f32 / STEPS as f32;
+            let p = b * 2.0 + (c - a) * t + (a * 2.0 - b * 5.0 + c * 4.0 - d) * t * t + (b * 3.0 - a - c * 3.0 + d) * t * t * t;
+            out.push((p * 0.5).to_pos2());
+        }
+    }
+    out
+}
+
+/// A gamepad seen from the front; only its outline when nobody has it.
+pub fn gamepad(p: &Painter, c: Pos2, width: f32, pal: &theme::Palette, taken: bool) {
+    let k = width / 100.0;
+    let at = |x: f32, y: f32| c + vec2(x, y - 45.0) * k;
+    // Its right half, from the top to the bottom.
+    const HALF: [(f32, f32); 9] = [(16.0, 16.0), (31.0, 16.5), (40.0, 23.0), (46.0, 42.0), (49.5, 64.0), (44.5, 76.0), (35.0, 71.0), (26.0, 60.0), (13.0, 58.0)];
+    let outline: Vec<Pos2> = HALF.iter().map(|h| at(h.0, h.1)).chain(HALF.iter().rev().map(|h| at(-h.0, h.1))).collect();
+    let outline = smooth(&outline);
+    let ink = if taken { pal.text } else { pal.line };
+    let line = Stroke::new((k * 1.9).max(1.2), ink);
+    for side in [-1.0, 1.0] {
+        p.line(vec![at(side * 19.0, 11.5), at(side * 30.0, 12.0), at(side * 37.0, 15.5)], line);
+    }
+    if taken {
+        // Its shape is not convex, so it is filled from a point that sees all
+        // of it.
+        let mut m = Mesh::default();
+        m.colored_vertex(at(0.0, 24.0), pal.soft);
+        outline.iter().for_each(|o| m.colored_vertex(*o, pal.soft));
+        let n = outline.len() as u32;
+        (0..n).for_each(|i| m.add_triangle(0, i + 1, (i + 1) % n + 1));
+        p.add(Shape::mesh(m));
+    }
+    p.add(Shape::closed_line(outline, line));
+    p.circle_stroke(at(-25.0, 31.0), 7.0 * k, line);
+    p.circle_stroke(at(13.5, 46.0), 7.0 * k, line);
+    for d in [vec2(5.0, 0.0), vec2(0.0, 5.0)] {
+        p.line_segment([at(-13.5, 46.0) - d * k, at(-13.5, 46.0) + d * k], Stroke::new(3.4 * k, ink));
+    }
+    for d in [vec2(6.0, 0.0), vec2(-6.0, 0.0), vec2(0.0, 6.0), vec2(0.0, -6.0)] {
+        p.circle_filled(at(25.0, 31.0) + d * k, 2.5 * k, ink);
+    }
+    for x in [-7.0, 7.0] {
+        p.circle_filled(at(x, 28.0), 1.7 * k, ink);
+    }
+}
+
+/// A keyboard, for who plays with it.
+pub fn keyboard(p: &Painter, c: Pos2, width: f32, pal: &theme::Palette) {
+    let k = width / 100.0;
+    let line = Stroke::new((k * 1.9).max(1.2), pal.text);
+    let body = Rect::from_center_size(c, vec2(96.0, 46.0) * k);
+    p.rect(body, 7.0 * k, pal.soft, line, StrokeKind::Middle);
+    let key = |x: f32, y: f32, w: f32| p.rect_filled(Rect::from_center_size(c + vec2(x, y) * k, vec2(w, 6.0) * k), 1.5 * k, pal.text);
+    for x in 0..7 {
+        key((x as f32 - 3.0) * 12.0, -12.0, 7.0);
+        key((x as f32 - 3.0) * 12.0, 0.0, 7.0);
+    }
+    key(-36.0, 12.0, 7.0);
+    key(0.0, 12.0, 55.0);
+    key(36.0, 12.0, 7.0);
+}
+
 /// Buttons side by side in a floating panel. Returns the one clicked.
 pub fn bar(ui: &Ui, center: Pos2, items: &[Item<'_>], at: Option<usize>) -> Option<usize> {
     let c = pal(ui.ctx());

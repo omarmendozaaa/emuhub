@@ -90,6 +90,7 @@ siguen en tu equipo y aparecen en la lista como los demás. Desde ahora los actu
 | Opciones del juego | M | X | □ |
 | Favorito | F | Y | △ |
 | Cambiar de consola o de sección | Q / E | LB / RB | L1 / R1 |
+| Sentarse a jugar | Q | LB + RB | L1 + R1 |
 | Saltar de letra | RePág / AvPág | LT / RT | L2 / R2 |
 | Ordenar la colección | S | View | Share |
 | Ajustes | F10 | Menu | Options |
@@ -110,17 +111,29 @@ Hace falta instalar una vez [Sunshine](https://github.com/LizardByte/Sunshine/re
 [Moonlight](https://moonlight-stream.org) (quien se une). EmuHub los encuentra, los configura aparte de los
 tuyos y los cierra al terminar.
 
-1. **Anfitrión**: sobre un juego, **Invitar amigos**. Elige cuántos juegan y envía el enlace o el código.
-2. **Invitado**: pulsa el enlace, o pega el código en **Unirse a una sala**. Después pulsa un botón de su mando.
-3. El anfitrión pulsa **Empezar** cuando estén todos. La sala se cierra sola al salir del juego.
+1. **Anfitrión**: en Inicio, **Jugar con amigos → Abrir una sala**. No hace falta elegir juego todavía. Envía el
+   enlace o el código.
+2. **Invitado**: pulsa el enlace, o pega el código en **Unirse a la sala de un amigo**. Verá EmuHub mientras
+   elegís juego.
+3. Al abrir un juego, quien quiera jugar pulsa **L + R** en su mando y ocupa el primer sitio libre; con **B** lo
+   deja y se queda mirando. El anfitrión puede liberar el sitio de cualquiera, y es quien pulsa **Empezar**.
+
+La sala sigue abierta de un juego a otro, con los mismos sitios, hasta que la cierres. La misma pantalla de
+sitios sale sin sala cuando tienes dos mandos o más y el juego es para varios.
 
 Lo que conviene saber:
 
-- **Asientos**: con DuckStation y Rosalie's Mupen GUI, EmuHub reparte los mandos solo.
-  En DuckStation además puedes cambiar a cada jugador de sitio, y con más de dos activa el multitap; al cerrar
-  el juego, la configuración vuelve a como estaba. En los demás, el número de jugador lo decide el orden en
-  que se conectan los mandos.
-- **El invitado ve toda tu pantalla** mientras la sala está abierta. Con varios monitores, el principal.
+- **Cuántos juegan**: EmuHub lo sabe de casi todos los juegos conocidos; de los demás, supone los de la consola.
+  Si se equivoca, corrígelo en **Máximo** y se acordará.
+- **Quién es cada jugador**: con DuckStation, PCSX2 y RetroArch, EmuHub da a cada uno el mando de su sitio, y
+  con más de dos activa el multitap (en RetroArch, con los núcleos Nestopia y Snes9x). Al cerrar el juego, la
+  configuración del emulador vuelve a como estaba. En los demás lo decide el orden en que se conectaron los
+  mandos, y la pantalla de sitios lo avisa.
+- **Los mandos de los invitados no mueven los menús** de EmuHub: solo sirven para sentarse y levantarse. Quien
+  llega con el juego empezado mira, y puede jugar en el siguiente.
+- **El invitado ve toda tu pantalla** mientras la sala está abierta. Por eso EmuHub se queda a pantalla completa
+  detrás del juego, y no se ve tu escritorio al cambiar de uno a otro; las notificaciones sí se ven. Con varios
+  monitores, se emite el principal.
 - **Sonido**: en Linux, el invitado oye solo el juego (necesita `pactl`). En Windows, todo lo que suene.
 - **En la misma red o con una VPN** no hay que configurar nada.
 - **Por internet**, los dos equipos se conectan directamente con un túnel cifrado, sin abrir puertos. Para
@@ -153,8 +166,8 @@ cargo xtask dist darwin-arm64        # en un Mac (o darwin-amd64)
 | | |
 |---|---|
 | `crates/core` | biblioteca, catálogo de emuladores, búsqueda, BIOS, lanzamiento y actualizaciones |
-| `crates/remote` | salas: invitaciones, túnel, Sunshine, Moonlight y asientos |
-| `crates/app` | la ventana, con [egui](https://github.com/emilk/egui) |
+| `crates/remote` | salas: invitaciones, túnel, Sunshine y Moonlight |
+| `crates/app` | la ventana, con [egui](https://github.com/emilk/egui), los mandos y los sitios |
 | `signal` | servidor de salas, un Cloudflare Worker también en Rust |
 | `xtask` | compila y publica las versiones |
 
@@ -174,7 +187,10 @@ el mismo tag: `cargo xtask dist darwin-arm64 && cargo xtask publish v0.3.0`.
 ## Licencias
 
 EmuHub se publica bajo licencia [MIT](LICENSE). La tipografía Figtree, bajo la
-[SIL Open Font License](crates/app/assets/fonts/OFL.txt). Los emuladores, Sunshine y Moonlight son programas aparte,
+[SIL Open Font License](crates/app/assets/fonts/OFL.txt). La lista de
+[cuántos juegan a cada juego](crates/core/data/players.txt) sale de la
+[base de datos de libretro](https://github.com/libretro/libretro-database), bajo
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Los emuladores, Sunshine y Moonlight son programas aparte,
 cada uno con su licencia.
 
 EmuHub no está afiliado a Nintendo, Sony, Sega ni Microsoft. Las marcas pertenecen a sus dueños.

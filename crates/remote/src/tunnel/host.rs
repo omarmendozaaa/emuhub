@@ -1,7 +1,7 @@
 //! The host's end of the tunnels.
 
 use super::{ALPN, Net, SETUP, answer_mac, guest_proof, provider, ice::Path, packets::{Joiner, Splitter}, tcp_ports, transport, udp, udp_ports};
-use crate::{MAX_GUESTS, names::pipe, signal::{Msg, Signal}};
+use crate::{host::MAX_GUESTS, names::pipe, signal::{Msg, Signal}};
 use anyhow::{Context, Result, bail};
 use hmac::Mac;
 use quinn::{Connection, RecvStream, SendStream, ServerConfig, crypto::rustls::QuicServerConfig};

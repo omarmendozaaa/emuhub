@@ -36,8 +36,7 @@
         ["Rosalie's Mupen GUI", "PauseEmulationOnFocusLoss", "False"]
       ],
       "profiles": "rmg-controls.cfg"
-    },
-    "padsAtStart": true
+    }
   },
   {
     "id": "simple64", "name": "simple64", "consoles": ["n64"],
@@ -74,8 +73,12 @@
       "template": "duckstation.ini",
       "settings": [["Main", "SetupWizardIncomplete", "false"]],
       "controls": "duckstation-controls.ini",
-      "screensaver": ["Main", "InhibitScreensaver"],
-      "seats": {
+      "screensaver": ["Main", "InhibitScreensaver"]
+    },
+    "seats": {
+      "ini": {
+        "config": "{data}/settings.ini",
+        "controls": "duckstation-controls.ini", "type": "AnalogController",
         "sections": ["Pad1", "Pad2"],
         "multitap": {
           "section": "ControllerPorts", "key": "MultitapMode", "on": "Port1Only", "off": "Disabled",
@@ -94,7 +97,18 @@
     },
     "legacy": { "linux": "pcsx2/AppRun", "windows": "pcsx2/pcsx2-qt.exe" },
     "data": { "linux": "{xdgconfig}/PCSX2", "windows": "{documents}/PCSX2", "macos": "{home}/Library/Application Support/PCSX2" },
-    "bios": { "ps2.bios": "{data}/bios" }
+    "bios": { "ps2.bios": "{data}/bios" },
+    "seats": {
+      "ini": {
+        "config": "{data}/inis/PCSX2.ini",
+        "controls": "duckstation-controls.ini", "type": "DualShock2",
+        "sections": ["Pad1", "Pad2"],
+        "multitap": {
+          "section": "Pad", "key": "MultitapPort1", "on": "true", "off": "false",
+          "sections": ["Pad1", "Pad3", "Pad4", "Pad5"]
+        }
+      }
+    }
   },
   {
     "id": "rpcs3", "name": "RPCS3", "consoles": ["ps3"],
@@ -179,6 +193,9 @@
       "psp": ["ppsspp"],
       "md": ["genesis_plus_gx", "picodrive"],
       "dc": ["flycast"]
+    },
+    "seats": {
+      "retroarch": { "multitap": { "nestopia": [], "snes9x": ["--device=2:257"] } }
     }
   }
 ]

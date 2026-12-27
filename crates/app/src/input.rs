@@ -1,10 +1,10 @@
 //! Gamepads and keyboard, turned into what the player wants to do.
 
-use crate::glyphs::Glyphs;
+use crate::{glyphs::Glyphs, seats::{NewPad, PadId, Seats, brand}};
 use eframe::egui::{Context, Event, ImeEvent, Key, Modifiers, PointerButton, RawInput};
 use emuhub_core::store::Buttons;
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
-use std::{collections::HashMap, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc}, thread, time::{Duration, Instant}};
+use std::{collections::HashMap, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc}, thread, time::{Duration, Instant}};
 
 /// Something the player asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,17 +89,34 @@ impl Typed {
     }
 }
 
+/// What the gamepads have to say.
+#[derive(Debug)]
+enum News {
+    On(NewPad),
+    Off(PadId),
+    Act(PadId, Act, Glyphs),
+    /// Both shoulder buttons at once: someone wants to play. With what
+    /// Windows calls their gamepad, if it says so.
+    Both(PadId, Option<usize>),
+}
+
 /// Reads the gamepads from a thread of its own, so nothing has to be drawn
 /// just to look at them.
 pub struct Input {
-    rx: mpsc::Receiver<(Act, Glyphs)>,
-    pads: Arc<AtomicUsize>,
+    rx: mpsc::Receiver<News>,
     /// Ignores the gamepads: a game has them.
     muted: Arc<AtomicBool>,
-    /// What the player used last.
+    /// What the player used last, and which gamepad if it was one.
     last: Glyphs,
+    pub last_pad: Option<PadId>,
     /// What to do this frame.
     pub acts: Vec<Act>,
+    /// The gamepad each of them comes from.
+    pub by: Vec<Option<PadId>>,
+    /// What the guests of the room pressed this frame.
+    pub guests: Vec<(PadId, Act)>,
+    /// The gamepads that asked for a place this frame.
+    pub sit: Vec<PadId>,
     /// The mouse pointer is out of the way.
     pub hidden: bool,
     /// What was asked for with the mouse, for the next frame.
@@ -111,28 +128,29 @@ pub struct Input {
 impl Input {
     pub fn start(ctx: &Context) -> Self {
         let (tx, rx) = mpsc::channel();
-        let (pads, muted) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
-        let (p, m, ctx) = (pads.clone(), muted.clone(), ctx.clone());
+        let muted = Arc::new(AtomicBool::new(false));
+        let (m, ctx) = (muted.clone(), ctx.clone());
         thread::spawn(move || {
-            let send = |a, g| {
-                let _ = tx.send((a, g));
+            let send = |n| {
+                let _ = tx.send(n);
                 ctx.request_repaint();
             };
             #[cfg(debug_assertions)]
             if let Some(path) = std::env::var_os("EMUHUB_FAKE_PAD") {
-                p.store(1, Ordering::Relaxed);
-                return pretend(path.as_ref(), send);
+                return pretend(path.as_ref(), &m, send);
             }
-            if let Err(e) = read(&p, &m, &|| ctx.request_repaint(), send) {
+            if let Err(e) = read(&m, send) {
                 log::warn!("mandos: {e}");
             }
         });
-        Self { rx, pads, muted, last: Glyphs::Keyboard, acts: vec![], later: vec![], hidden: false, typed: vec![] }
+        Self::new(rx, muted)
     }
 
-    /// How many gamepads there are.
-    pub fn pads(&self) -> usize {
-        self.pads.load(Ordering::Relaxed)
+    fn new(rx: mpsc::Receiver<News>, muted: Arc<AtomicBool>) -> Self {
+        Self {
+            rx, muted, last: Glyphs::Keyboard, last_pad: None, acts: vec![], by: vec![], guests: vec![], sit: vec![],
+            later: vec![], hidden: false, typed: vec![],
+        }
     }
 
     pub fn mute(&self, on: bool) {
@@ -157,14 +175,30 @@ impl Input {
 
     /// Gathers what the player did, taking it from the interface: every
     /// screen moves by [`Act`]s. While `writing`, the keyboard writes.
-    pub fn collect(&mut self, raw: &mut RawInput, writing: bool) {
+    pub fn collect(&mut self, raw: &mut RawInput, writing: bool, seats: &mut Seats) {
         self.acts = std::mem::take(&mut self.later);
+        self.by = vec![None; self.acts.len()];
         self.typed.clear();
-        for (a, g) in self.rx.try_iter() {
-            // Another window has the gamepads.
-            if raw.focused {
-                self.last = g;
-                self.acts.push(a);
+        self.guests.clear();
+        self.sit.clear();
+        for n in self.rx.try_iter() {
+            match n {
+                News::On(p) => seats.on(p),
+                News::Off(id) => seats.off(id),
+                News::Act(id, a, _) if seats.is_guests(id) => self.guests.push((id, a)),
+                // Otherwise another window has the gamepads.
+                News::Act(id, a, g) if raw.focused => {
+                    (self.last, self.last_pad) = (g, Some(id));
+                    self.acts.push(a);
+                    self.by.push(Some(id));
+                }
+                News::Act(..) => {}
+                News::Both(id, slot) => {
+                    if let Some(slot) = slot {
+                        seats.found(id, slot);
+                    }
+                    self.sit.push(id);
+                }
             }
         }
         let mut away = !self.acts.is_empty();
@@ -191,7 +225,8 @@ impl Input {
                 Event::PointerButton { button: PointerButton::Extra1, pressed: true, .. } => Some(Act::Back),
                 _ => return true,
             };
-            self.last = Glyphs::Keyboard;
+            (self.last, self.last_pad) = (Glyphs::Keyboard, None);
+            self.by.extend(act.map(|_| None));
             self.acts.extend(act);
             away = true;
             false
@@ -204,21 +239,6 @@ impl Input {
         } else if raw.events.iter().any(|e| matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. })) {
             self.hidden = false;
         }
-    }
-}
-
-/// Guesses a gamepad's brand.
-fn brand(vendor: Option<u16>, name: &str) -> Glyphs {
-    let name = name.to_lowercase();
-    let is = |w: &[&str]| w.iter().any(|w| name.contains(w));
-    match vendor {
-        Some(0x054c) => Glyphs::PlayStation,
-        Some(0x057e) => Glyphs::Nintendo,
-        Some(0x045e | 0x28de) => Glyphs::Xbox,
-        _ if is(&["xbox", "x-box", "xinput", "steam"]) => Glyphs::Xbox,
-        _ if is(&["dualshock", "dualsense", "playstation", "sony"]) => Glyphs::PlayStation,
-        _ if is(&["nintendo", "joy-con", "switch pro"]) => Glyphs::Nintendo,
-        _ => Glyphs::Diamond,
     }
 }
 
@@ -251,18 +271,26 @@ fn repeats(a: Act) -> bool {
 }
 
 /// Presses buttons without a gamepad, for trying the interface: a pipe with
-/// the names of what they do, one per line.
+/// the names of what they do, one per line. Another gamepad than the first
+/// goes before: "2:On Sunshine", "2:Both", "2:Back" and "2:Off".
 #[cfg(debug_assertions)]
-fn pretend(path: &std::path::Path, send: impl Fn(Act, Glyphs)) {
+fn pretend(path: &std::path::Path, muted: &AtomicBool, send: impl Fn(News)) {
     use Act::*;
+    send(News::On(NewPad::default()));
     loop {
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        for name in text.lines() {
+        for line in text.lines() {
+            let (id, name) = line.split_once(':').and_then(|(id, n)| Some((id.parse().ok()?, n))).unwrap_or((0, line));
             let all = [Up, Down, Left, Right, Ok, Back, Options, Favorite, Prev, Next, JumpBack, JumpAhead, Menu, View];
-            if let Some(a) = all.into_iter().find(|a| format!("{a:?}") == name) {
-                send(a, Glyphs::Xbox);
-                thread::sleep(Duration::from_millis(60));
+            let act = all.into_iter().find(|a| format!("{a:?}") == name);
+            match name.split_once(' ').unwrap_or((name, "")) {
+                ("On", name) => send(News::On(NewPad { id, name: name.into(), order: id.to_string(), ..Default::default() })),
+                ("Off", _) => send(News::Off(id)),
+                _ if muted.load(Ordering::Relaxed) => {}
+                ("Both", _) => send(News::Both(id, None)),
+                _ => act.into_iter().for_each(|a| send(News::Act(id, a, Glyphs::Xbox))),
             }
+            thread::sleep(Duration::from_millis(60));
         }
     }
 }
@@ -270,7 +298,21 @@ fn pretend(path: &std::path::Path, send: impl Fn(Act, Glyphs)) {
 const FIRST_REPEAT: Duration = Duration::from_millis(380);
 const REPEAT: Duration = Duration::from_millis(85);
 
-fn read(pads: &AtomicUsize, muted: &AtomicBool, changed: &dyn Fn(), send: impl Fn(Act, Glyphs)) -> Result<(), String> {
+/// What there is to know of a gamepad.
+fn describe(id: GamepadId, g: &gilrs::Gamepad<'_>) -> NewPad {
+    #[cfg(target_os = "linux")]
+    let order = {
+        use gilrs::LinuxGamepadExt;
+        // Programs find them by their path in here.
+        let node = g.devpath().file_name().map(|n| std::path::Path::new("/sys/class/input").join(n));
+        node.and_then(|n| n.canonicalize().ok()).map_or(String::new(), |p| p.to_string_lossy().into())
+    };
+    #[cfg(not(target_os = "linux"))]
+    let order = String::new();
+    NewPad { id: id.into(), name: g.os_name().into(), vendor: g.vendor_id(), product: g.product_id(), order }
+}
+
+fn read(muted: &AtomicBool, send: impl Fn(News)) -> Result<(), String> {
     let mut gilrs = match Gilrs::new() {
         Ok(g) => g,
         Err(gilrs::Error::NotImplemented(g)) => g,
@@ -279,25 +321,44 @@ fn read(pads: &AtomicUsize, muted: &AtomicBool, changed: &dyn Fn(), send: impl F
     // What is held down, by gamepad: when to repeat it.
     let mut held: HashMap<GamepadId, (Act, Instant)> = HashMap::new();
     let mut sticks: HashMap<GamepadId, (f32, f32)> = HashMap::new();
+    let mut known: HashMap<GamepadId, Glyphs> = HashMap::new();
     loop {
-        let n = gilrs.gamepads().count();
-        if pads.swap(n, Ordering::Relaxed) != n {
-            changed();
+        for (id, g) in gilrs.gamepads() {
+            // Sunshine's mouse passes for one.
+            if !known.contains_key(&id) && !g.os_name().to_lowercase().contains("mouse") {
+                known.insert(id, brand(g.vendor_id(), g.os_name()));
+                send(News::On(describe(id, &g)));
+            }
         }
         let wait = if held.is_empty() { Duration::from_millis(500) } else { Duration::from_millis(15) };
         let event = gilrs.next_event_blocking(Some(wait));
+        if let Some(e) = &event && matches!(e.event, EventType::Connected | EventType::Disconnected) {
+            held.remove(&e.id);
+            sticks.remove(&e.id);
+            if known.remove(&e.id).is_some() {
+                send(News::Off(e.id.into()));
+            }
+            continue;
+        }
         if muted.load(Ordering::Relaxed) {
             held.clear();
             continue;
         }
-        let glyphs = |id| gilrs.connected_gamepad(id).map_or(Glyphs::Diamond, |p| brand(p.vendor_id(), p.name()));
-        if let Some(e) = event {
-            let g = glyphs(e.id);
+        let press = |id: GamepadId, a, g| send(News::Act(id.into(), a, g));
+        if let Some(e) = event && let Some(&g) = known.get(&e.id) {
             let now = Instant::now();
             match e.event {
                 EventType::ButtonPressed(b, _) => {
+                    let other = match b {
+                        Button::LeftTrigger => Some(Button::RightTrigger),
+                        Button::RightTrigger => Some(Button::LeftTrigger),
+                        _ => None,
+                    };
+                    if other.is_some_and(|b| gilrs.gamepad(e.id).is_pressed(b)) {
+                        send(News::Both(e.id.into(), emuhub_remote::slot_with_shoulders()));
+                    }
                     if let Some(a) = act(b, g) {
-                        send(a, g);
+                        press(e.id, a, g);
                         if repeats(a) {
                             held.insert(e.id, (a, now + FIRST_REPEAT));
                         }
@@ -312,14 +373,10 @@ fn read(pads: &AtomicUsize, muted: &AtomicBool, changed: &dyn Fn(), send: impl F
                     if before != after {
                         held.remove(&e.id);
                         if let Some(a) = after {
-                            send(a, g);
+                            press(e.id, a, g);
                             held.insert(e.id, (a, now + FIRST_REPEAT));
                         }
                     }
-                }
-                EventType::Disconnected => {
-                    held.remove(&e.id);
-                    sticks.remove(&e.id);
                 }
                 _ => {}
             }
@@ -328,7 +385,7 @@ fn read(pads: &AtomicUsize, muted: &AtomicBool, changed: &dyn Fn(), send: impl F
         for (id, (a, at)) in &mut held {
             if now >= *at {
                 *at = now + REPEAT;
-                send(*a, glyphs(*id));
+                press(*id, *a, known.get(id).copied().unwrap_or_default());
             }
         }
     }
@@ -352,13 +409,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn brands() {
-        assert_eq!(brand(Some(0x054c), "Wireless Controller"), Glyphs::PlayStation);
-        assert_eq!(brand(Some(0x2dc8), "8BitDo Ultimate 2 Wireless Controller"), Glyphs::Diamond);
-        assert_eq!(brand(None, "Xbox 360 Controller"), Glyphs::Xbox);
-    }
-
-    #[test]
     fn nintendo_confirms_on_the_right() {
         assert_eq!(act(Button::East, Glyphs::Nintendo), Some(Act::Ok));
         assert_eq!(act(Button::East, Glyphs::Diamond), Some(Act::Back));
@@ -367,17 +417,34 @@ mod tests {
     #[test]
     fn keys_write_or_act() {
         let (_tx, rx) = mpsc::channel();
-        let mut i = Input { rx, pads: Arc::default(), muted: Arc::default(), last: Glyphs::Xbox, acts: vec![], later: vec![], hidden: false, typed: vec![] };
+        let (mut i, mut seats) = (Input::new(rx, Arc::default()), Seats::default());
         let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         let events = vec![key(Key::F), Event::Text("f".into()), key(Key::Backspace), key(Key::Escape), key(Key::F11)];
         let mut raw = RawInput { events: events.clone(), ..Default::default() };
-        i.collect(&mut raw, false);
+        i.collect(&mut raw, false, &mut seats);
         assert_eq!((&i.acts[..], i.typed.len(), raw.events.len()), (&[Act::Favorite, Act::Back, Act::Back][..], 0, 3));
         assert!(i.by_keyboard());
         let mut raw = RawInput { events, ..Default::default() };
-        i.collect(&mut raw, true);
+        i.collect(&mut raw, true, &mut seats);
         assert_eq!((&i.acts[..], &i.typed[..]), (&[Act::Back][..], &[Typed::Text("f".into()), Typed::Erase][..]));
         assert_eq!(raw.events, [key(Key::F), key(Key::F11), Event::PointerGone]);
+    }
+
+    #[test]
+    fn guests_move_nothing() {
+        let (tx, rx) = mpsc::channel();
+        let (mut i, mut seats) = (Input::new(rx, Arc::default()), Seats::default());
+        seats.open_room();
+        let pad = |id, name: &str| News::On(NewPad { id, name: name.into(), ..Default::default() });
+        for n in [pad(0, "8BitDo"), pad(1, "Sunshine X-Box One"), News::Act(1, Act::Ok, Glyphs::Xbox), News::Act(0, Act::Down, Glyphs::Diamond), News::Both(1, None)] {
+            tx.send(n).unwrap();
+        }
+        let mut raw = RawInput { focused: true, ..Default::default() };
+        i.collect(&mut raw, false, &mut seats);
+        assert_eq!((&i.acts[..], &i.by[..]), (&[Act::Down][..], &[Some(0)][..]));
+        assert_eq!((&i.guests[..], &i.sit[..], i.last), (&[(1, Act::Ok)][..], &[1][..], Glyphs::Diamond));
+        i.collect(&mut raw, false, &mut seats);
+        assert!(i.acts.is_empty() && i.by.is_empty() && i.guests.is_empty() && i.sit.is_empty());
     }
 
     #[test]

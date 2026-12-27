@@ -1,13 +1,13 @@
 //! Hosting a room: a Sunshine that pairs guests who present the session's
 //! PIN.
 
-use crate::{Cancel, MAX_GUESTS, audio::GameAudio, block_on, blocking, invite::{Invite, Meeting, SECRET_LEN}, names::{guest_name, unique_name}, net, runtime, server, tools::{Tool, finish}, tunnel::{Net, TunnelHost}};
+use crate::{Cancel, audio::GameAudio, block_on, blocking, invite::{Invite, Meeting, SECRET_LEN}, names::{guest_name, unique_name}, net, runtime, server, tools::{Tool, finish}, tunnel::{Net, TunnelHost}};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use emuhub_core::paths;
 use rand::Rng;
 use serde_json::{Value, json};
-use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
@@ -18,6 +18,9 @@ pub(crate) const APP: &str = "EmuHub";
 /// be guessed by trying.
 const MAX_FAILED: usize = 5;
 const API_USER: &str = "emuhub";
+/// The most guests a room takes. Some may only watch: games deal with four
+/// gamepads at most.
+pub(crate) const MAX_GUESTS: usize = 8;
 
 /// What happens in a room.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,8 +40,6 @@ pub struct HostOptions {
     /// networks reach the host. Empty keeps the room to the local network
     /// and VPNs.
     pub server: String,
-    /// How many guests the room takes.
-    pub guests: usize,
     pub on_event: Box<dyn Fn(HostEvent) + Send + Sync>,
 }
 
@@ -48,8 +49,42 @@ pub struct Host {
     warnings: Vec<String>,
     audio: Option<Arc<GameAudio>>,
     tunnel: Option<TunnelHost>,
+    door: Mutex<Door>,
     stop: CancellationToken,
     exited: CancellationToken,
+}
+
+/// Who comes and goes, as Sunshine's output tells: its API does not.
+struct Door {
+    log: PathBuf,
+    read: u64,
+    came: usize,
+    left: usize,
+}
+
+impl Door {
+    fn new(log: PathBuf) -> Self {
+        Self { log, read: 0, came: 0, left: 0 }
+    }
+
+    /// How many are inside, once someone has come.
+    fn inside(&mut self) -> Option<usize> {
+        let mut new = vec![];
+        let read = std::fs::File::open(&self.log).and_then(|mut f| {
+            f.seek(SeekFrom::Start(self.read))?;
+            f.read_to_end(&mut new)
+        });
+        if read.is_ok() {
+            // The last line may be half written.
+            new.truncate(new.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1));
+            self.read += new.len() as u64;
+            for l in String::from_utf8_lossy(&new).lines() {
+                self.came += l.contains("CLIENT CONNECTED") as usize;
+                self.left += l.contains("CLIENT DISCONNECTED") as usize;
+            }
+        }
+        (self.came > 0).then(|| self.came.saturating_sub(self.left))
+    }
 }
 
 /// Whether this system can host, and if not, why.
@@ -112,7 +147,8 @@ impl Host {
             }
         });
         // From here on, dropping this closes everything.
-        let mut host = Self { code: String::new(), warnings: vec![], audio, tunnel: None, stop, exited };
+        let door = Mutex::new(Door::new(out.clone()));
+        let mut host = Self { code: String::new(), warnings: vec![], audio, tunnel: None, door, stop, exited };
 
         let api = Arc::new(Api::new(port, &password));
         host.wait_ready(&api, &out).await?;
@@ -139,10 +175,10 @@ impl Host {
         host.warnings.extend(missing_driver(&api).await);
 
         let done = host.exited.clone();
-        let (stop, guests) = (host.stop.clone(), opts.guests.clamp(1, MAX_GUESTS));
+        let stop = host.stop.clone();
         tokio::spawn(async move {
             tokio::select! {
-                _ = pair(&api, &pin, guests, &opts.on_event) => {}
+                _ = pair(&api, &pin, MAX_GUESTS, &opts.on_event) => {}
                 _ = done.cancelled() => {}
                 _ = stop.cancelled() => {}
             }
@@ -189,6 +225,11 @@ impl Host {
         if let Some(a) = self.audio.clone() {
             std::thread::spawn(move || a.claim(pid));
         }
+    }
+
+    /// How many guests are in the room right now, once the first has come.
+    pub fn inside(&self) -> Option<usize> {
+        self.door.lock().unwrap().inside()
     }
 
     /// Whether Sunshine has stopped, asked to or not.
@@ -467,6 +508,20 @@ mod tests {
         let asked = asked.lock().unwrap();
         assert_eq!(asked[0], json!({"pairing_id": "Ana", "pin": "0420", "name": "Ana"}));
         assert_eq!(asked[3]["name"], "Invitado 3");
+    }
+
+    #[test]
+    fn counts_who_is_inside() {
+        use std::io::Write;
+        let f = tempfile::NamedTempFile::new().unwrap();
+        let mut d = Door::new(f.path().into());
+        let write = |s: &str| f.as_file().write_all(s.as_bytes()).unwrap();
+        write("[..]: Info: Configuration UI available\n");
+        assert_eq!(d.inside(), None);
+        write("[..]: Info: CLIENT CONNECTED\r\n[..]: Info: CLIENT CONNECTED\n[..]: Info: CLIENT DISC");
+        assert_eq!(d.inside(), Some(2));
+        write("ONNECTED\n");
+        assert_eq!((d.inside(), d.inside()), (Some(1), Some(1)));
     }
 
     /// Sunshine 2025 has no list of who is waiting.
