@@ -29,6 +29,9 @@ pub struct Game {
     /// Emulator for this game only, instead of its console's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub emulator: Option<String>,
+    /// How many can play it, where the user knows better.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub players: Option<u8>,
 }
 
 /// What the user chose for a console.

@@ -35,7 +35,8 @@ impl Page for Options {
         };
         let mut rows = vec![
             Row::new(Key::Play, "Jugar").note(problem.unwrap_or_else(|| g.path.to_string_lossy().into())),
-            Row::new(Key::Invite, "Invitar amigos").note("Abre una sala para jugar juntos a distancia. Quien se une no necesita tener el juego."),
+            if app.room.hosting() { Row::new(Key::Invite, "Tu sala") } else { Row::new(Key::Invite, "Invitar amigos") }
+                .note("Tus amigos ven tu pantalla y juegan con sus mandos desde casa. No necesitan tener el juego."),
         ];
         if able.len() > 1 {
             let usual = app.store.console_emulator(&g.console).map_or(String::new(), |e| e.name.clone());
@@ -52,7 +53,7 @@ impl Page for Options {
         let head = Head { title: g.title.clone(), about: about(&g) + &played, tile: Tile::Game(g.clone()) };
         match sheet(app, ui, head, &mut self.list, &rows) {
             Did::Ok(Key::Play) => app.play(&g.id),
-            Did::Ok(Key::Invite) => app.invite(&g.id),
+            Did::Ok(Key::Invite) => app.invite(Some(g.id)),
             Did::Set(Key::With, i) => {
                 let r = app.store.update_game(&g.id, |g| g.emulator = i.checked_sub(1).map(|i| able[i].0.clone()));
                 app.check(r);

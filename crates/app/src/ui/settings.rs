@@ -241,7 +241,7 @@ fn own_tool(app: &App, t: &ToolInfo) -> String {
 
 fn look(app: &App) -> Vec<Row<Key>> {
     let s = app.store.settings();
-    let pads = match app.input.pads() {
+    let pads = match app.seats.own_pads() {
         0 => "No hay ningún mando conectado.".into(),
         n => format!("Ahora hay {}.", human::count(n, "mando conectado", "mandos conectados")),
     };
@@ -253,7 +253,7 @@ fn look(app: &App) -> Vec<Row<Key>> {
             .note(format!("Automático muestra los del mando que uses. {pads}")),
         Row::new(Key::Sounds, "Sonidos").switch(s.sounds).note("Un toque al moverte, al elegir y al volver."),
         Row::new(Key::Fullscreen, "Pantalla completa").switch(s.fullscreen).note("También con F11."),
-        Row::new(Key::Minimize, "Apartarse al abrir un juego").switch(s.minimize_on_launch).note("Minimiza EmuHub mientras juegas. En Wayland no hace falta: el juego se abre encima."),
+        Row::new(Key::Minimize, "Apartarse al abrir un juego").switch(s.minimize_on_launch).note("Minimiza EmuHub mientras juegas. En Wayland y con una sala abierta se queda detrás del juego."),
     ]
 }
 

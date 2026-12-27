@@ -9,6 +9,7 @@ mod images;
 mod input;
 mod report;
 mod room;
+mod seats;
 mod single;
 mod sound;
 mod theme;

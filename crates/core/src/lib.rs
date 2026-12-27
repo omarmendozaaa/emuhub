@@ -17,6 +17,7 @@ pub mod launch;
 pub mod links;
 pub mod migrate;
 pub mod paths;
+pub mod players;
 pub mod prepare;
 pub mod requirements;
 pub mod scan;
