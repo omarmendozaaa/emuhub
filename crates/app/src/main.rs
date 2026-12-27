@@ -23,6 +23,9 @@ use std::{cell::Cell, panic::catch_unwind, process::ExitCode, rc::Rc};
 /// Identifies EmuHub to the desktop and to its other instances.
 const APP_ID: &str = "io.github.omarmendozaaa.emuhub";
 
+/// The window's size, where it fits.
+const SIZE: [f32; 2] = [1440.0, 900.0];
+
 fn main() -> ExitCode {
     report::start();
     let r = catch_unwind(run).unwrap_or_else(|p| Err(anyhow::anyhow!("error interno: {}", report::words(&*p))));
@@ -49,7 +52,7 @@ fn run() -> anyhow::Result<()> {
         .with_title("EmuHub")
         .with_app_id(APP_ID)
         .with_icon(icon)
-        .with_inner_size([1440.0, 900.0])
+        .with_inner_size(SIZE)
         .with_min_inner_size([640.0, 400.0])
         .with_fullscreen(store.settings().fullscreen);
     // Whatever draws the window, what EmuHub starts with is used once.

@@ -73,6 +73,8 @@ pub struct App {
     desktop_dark: bool,
     dark: Option<bool>,
     fullscreen: bool,
+    /// The window was made to fit the screen.
+    fitted: bool,
 }
 
 impl App {
@@ -95,6 +97,7 @@ impl App {
             busy: Default::default(),
             closing: false,
             fullscreen: store.settings().fullscreen,
+            fitted: false,
             updates: Updates::default(),
             ctx,
             rx,
@@ -387,6 +390,13 @@ impl eframe::App for App {
         self.toasts.retain(|t| t.from.elapsed() < t.life());
         if self.ctx.input(|i| i.key_pressed(egui::Key::F11)) {
             self.change_settings(|s| s.fullscreen = !s.fullscreen);
+        }
+        if !self.fitted && let Some(screen) = self.ctx.input(|i| i.viewport().monitor_size) {
+            self.fitted = true;
+            // With room for its title and the desktop's bars.
+            if screen.x < crate::SIZE[0] || screen.y < crate::SIZE[1] + 100.0 {
+                self.ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+            }
         }
         // The desktop may go dark meanwhile.
         self.apply_settings();
