@@ -18,6 +18,9 @@ struct Rooms {
     guests: HashMap<String, Out>,
 }
 
+// The ports are fixed, and under the ones systems hand out to anybody: from
+// 32768 on in Linux and from 49152 on in the others.
+
 /// Mirrors the Worker in `signal/` closely enough for tests.
 async fn fake_signal(key: &'static str) -> String {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -159,7 +162,7 @@ async fn tunnel() {
         Err(_) => fake_signal("k").await + "/?key=k",
     };
     let server = crate::server::public(&host_server);
-    let base = 52489;
+    let base = 22489;
     echo_sunshine(base).await;
     let secret: [u8; 8] = rand::random();
     let dial = |secret: [u8; 8], base| {
@@ -187,7 +190,7 @@ async fn tunnel() {
 #[tokio::test]
 async fn server_key() {
     let server = fake_signal("s3creto").await;
-    let start = |s: String| async move { TunnelHost::start(&s, b"12345678", 52789, net()).await };
+    let start = |s: String| async move { TunnelHost::start(&s, b"12345678", 22789, net()).await };
     assert!(start(server.clone()).await.err().unwrap().to_string().contains("clave"));
     assert!(start(server.clone() + "/?key=otra").await.err().unwrap().to_string().contains("clave"));
     let _host = start(server.clone() + "/?key=s3creto").await.unwrap();
@@ -200,7 +203,7 @@ async fn server_key() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the other end"]
 async fn interop() {
-    let (server, base, secret) = (std::env::var("EMUHUB_SIGNAL_URL").unwrap(), 54489, b"interop!");
+    let (server, base, secret) = (std::env::var("EMUHUB_SIGNAL_URL").unwrap(), 24489, b"interop!");
     if std::env::var("EMUHUB_END").unwrap() == "host" {
         echo_sunshine(base).await;
         let _h = TunnelHost::start(&server, secret, base, net()).await.unwrap();
